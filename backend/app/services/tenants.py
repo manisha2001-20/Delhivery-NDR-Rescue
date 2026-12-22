@@ -33,10 +33,19 @@ def get_or_create_tenant(db: Session, api_key: str, *, label: str = "", is_conso
                         is_console=is_console)
         db.add(tenant)
         db.commit()
-    elif is_console and not tenant.is_console:
-        tenant.is_console = True
-        tenant.label = label or tenant.label
-        db.commit()
+    else:
+        try:
+            decrypt_secret(tenant.api_key_enc)
+        except RuntimeError:
+            # SECRET_KEY changed since the key was stored. The fingerprint proves this is the same
+            # key, so store it again under the current secret: the tenant's conversations work again.
+            tenant.api_key_enc = encrypt_secret(api_key)
+            log.warning("re-encrypted a stored TMS key after a SECRET_KEY change")
+            db.commit()
+        if is_console and not tenant.is_console:
+            tenant.is_console = True
+            tenant.label = label or tenant.label
+            db.commit()
     return tenant
 
 

@@ -338,3 +338,17 @@ def test_tms_webhook_needs_its_own_token_when_set_or_in_production(api, fake, mo
     monkeypatch.setattr(s, "tms_webhook_token", "")
     monkeypatch.setattr(s, "app_env", "production")
     assert api.post("/api/webhooks/tms", params={"token": "anything"}, json=rec).status_code == 401
+
+
+def test_secret_key_change_gives_a_clear_error_then_heals_on_restart(api, fake, monkeypatch):
+    from app.core.config import get_settings
+    ndr = next(e for e in fake.ndrs.values() if e["reason_code"] == "CUSTOMER_NOT_REACHABLE")
+    start = {"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}
+    cid = api.post("/api/eval/conversations", json=start).json()["conversation_id"]
+    monkeypatch.setattr(get_settings(), "secret_key", "a-rotated-secret-key-value")
+    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
+    assert r.status_code == 409 and "SECRET_KEY" in r.json()["detail"]
+    again = api.post("/api/eval/conversations", json=start)
+    assert again.status_code == 200 and again.json()["conversation_id"] == cid  # same conversation
+    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
+    assert r.status_code == 200 and r.json()["state"] == "AWAITING_CONFIRMATION"

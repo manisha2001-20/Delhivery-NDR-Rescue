@@ -77,7 +77,13 @@ async def messages(conversation_id: str, req: MessagesRequest, db: Session = Dep
     from app.models.entities import Message
     before = db.scalar(select(func.max(Message.id)).where(Message.conversation_id == conv.id)) or 0
     try:
-        async with make_client(tenant_api_key(tenant)) as client:
+        api_key = tenant_api_key(tenant)
+    except RuntimeError:
+        raise HTTPException(409, "The stored TMS key for this conversation can no longer be decrypted (the server's "
+                                 "SECRET_KEY changed). Call POST /api/eval/conversations again with the same AWB and "
+                                 "tms_api_key: the conversation continues where it was.")
+    try:
+        async with make_client(api_key) as client:
             replies = await convs.handle_customer_messages(db, conv, [m.text for m in req.messages], client)
     except TmsError as exc:
         raise _tms_http_error(exc)
