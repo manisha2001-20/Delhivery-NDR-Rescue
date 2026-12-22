@@ -154,3 +154,16 @@ def test_health_and_logs(api, fake):
     api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"})
     logs = api.get("/api/logs").json()
     assert logs and all("Bearer" not in str(x) and "tms_fake_key" not in str(x) for x in logs)
+
+
+def test_eval_reply_carries_structured_decision(api, fake):
+    ndr = first(fake, "CUSTOMER_NOT_REACHABLE")
+    cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
+    d = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening please"}]}).json()["decisions"][0]
+    assert d["intent"] == "reattempt" and d["action"] == "schedule_reattempt" and d["requires_confirmation"] is True
+    assert d["action_status"] == "awaiting_confirmation" and d["extracted_information"]["slot"] == "evening"
+    assert d["customer_reply"].startswith("Just to confirm") and d["language"] == "en"
+    d = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "yes"}]}).json()["decisions"][0]
+    assert d["action_status"] == "executed" and d["next_state"] == "RESOLVED"
+    masked = api.get(f"/api/conversations/{cid}").json()["messages"]
+    assert any(m.get("decision") for m in masked)

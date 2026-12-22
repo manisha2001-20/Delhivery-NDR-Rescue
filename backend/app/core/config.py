@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     # "phone": a STOP silences every shipment of that phone number (production behaviour).
     # Evaluator tenants always use "shipment": sandbox-created NDRs share one placeholder phone.
     opt_out_scope: str = "phone"
+    # bonus: outbound voice call after the reminder goes unanswered. none | simulated
+    voice_provider: str = "none"
 
     data_dir: str = Field(default_factory=default_data_dir)
 

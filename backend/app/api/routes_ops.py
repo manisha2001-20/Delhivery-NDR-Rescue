@@ -93,6 +93,7 @@ def public_config():
             "handoff_after_reminder_minutes": s.handoff_after_reminder_minutes,
             "auto_contact_new_ndrs": s.auto_contact_new_ndrs, "sync_interval_seconds": s.sync_interval_seconds,
             "opt_out_scope": s.opt_out_scope, "ops_contact": s.ops_contact, "languages": list(LANGS),
+            "voice_provider": s.voice_provider,
             "states": A.ALL_STATES, "supported_actions": sorted(A.SUPPORTED_ACTIONS)}
 
 
@@ -274,6 +275,13 @@ def list_conversations(state: str | None = None, mode: str | None = None, langua
             "items": [_conv_summary(c, s, n, brands) for c, s, n in items[start:start + page_size]]}
 
 
+def _masked_decision(d: dict | None, reveal: bool) -> dict | None:
+    if not d or reveal:
+        return d
+    ex = {k: ("***" if k in ("address_line", "landmark") else v) for k, v in (d.get("extracted_information") or {}).items()}
+    return {**d, "extracted_information": ex, "customer_reply": None}
+
+
 @router.get("/conversations/{cid}")
 def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = Depends(has_ops_token)):
     c = _conv_or_404(db, cid)
@@ -298,7 +306,8 @@ def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = 
                      "attempted_at": iso(ndr.attempted_at) if ndr else None},
         "messages": [{"id": m.id, "direction": m.direction, "sender": m.sender,
                       "text": _message_text(m, reveal, [name], parts), "language": m.language, "intent": m.intent,
-                      "nlu": ({k: v for k, v in (m.nlu or {}).items() if k != "address"} if m.nlu else None),
+                      "nlu": ({k: v for k, v in (m.nlu or {}).items() if k not in ("address", "decision")} if m.nlu else None),
+                      "decision": _masked_decision((m.nlu or {}).get("decision"), reveal),
                       "created_at": iso(m.created_at)} for m in c.messages],
         "timeline": [e for e in _timeline(db, s, reveal) if e["conversation_id"] in (None, c.id)],
         "pii_revealed": reveal,

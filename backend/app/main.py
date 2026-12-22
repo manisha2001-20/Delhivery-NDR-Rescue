@@ -14,7 +14,7 @@ from sqlalchemy import select
 
 from app.api import routes_eval, routes_ops
 from app.core.config import get_settings
-from app.core.pii import configure_logging
+from app.core.pii import configure_logging, protect_logger
 from app.database.session import SessionLocal, init_db
 from app.models.entities import Brand
 from app.services import jobs
@@ -43,6 +43,8 @@ async def lifespan(app: FastAPI):
     s = get_settings()
     if s.app_env == "production" and (s.ops_token in ("", "demo-ops-token") or s.secret_key == "dev-only-change-me"):
         raise RuntimeError("Refusing to start in production with the default OPS_TOKEN or SECRET_KEY")
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        protect_logger(name)
     init_db()
     seed_brands()
     db = SessionLocal()

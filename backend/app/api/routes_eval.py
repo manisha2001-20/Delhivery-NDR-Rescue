@@ -37,6 +37,7 @@ class ConversationResponse(BaseModel):
     messages: list[MessageOut]
     state: str | None = None
     outcome: str | None = None
+    decisions: list[dict] = Field(default_factory=list)  # one structured decision per customer message handled
 
 
 def _tms_http_error(exc: TmsError) -> HTTPException:
@@ -71,11 +72,18 @@ async def messages(conversation_id: str, req: MessagesRequest, db: Session = Dep
     from app.models.entities import Tenant
 
     tenant = db.get(Tenant, conv.tenant_id)
+    from sqlalchemy import func, select
+
+    from app.models.entities import Message
+    before = db.scalar(select(func.max(Message.id)).where(Message.conversation_id == conv.id)) or 0
     try:
         async with make_client(tenant_api_key(tenant)) as client:
             replies = await convs.handle_customer_messages(db, conv, [m.text for m in req.messages], client)
     except TmsError as exc:
         raise _tms_http_error(exc)
     db.refresh(conv)
+    handled = db.scalars(select(Message).where(Message.conversation_id == conv.id, Message.id > before,
+                                               Message.direction == "inbound").order_by(Message.id)).all()
+    decisions = [m.nlu["decision"] for m in handled if m.nlu and m.nlu.get("decision")]
     return ConversationResponse(conversation_id=conv.id, messages=[MessageOut(text=t) for t in replies],
-                                state=conv.state, outcome=conv.outcome)
+                                state=conv.state, outcome=conv.outcome, decisions=decisions)

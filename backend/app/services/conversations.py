@@ -59,8 +59,38 @@ def shipment_view(shipment: Shipment, ndr: NdrEvent) -> A.ShipmentView:
         city=addr.get("city", ""), payment_mode=shipment.payment_mode,
         allowed_actions=list(brand.allowed_actions) if brand else sorted(A.SUPPORTED_ACTIONS),
         greeting=(brand.greeting if brand else "") or "", known_names=[name] if name else [],
-        known_address_parts=parts + [str(addr.get("pincode", ""))],
+        known_address_parts=parts + [str(addr.get("pincode", ""))], pincode=str(addr.get("pincode", "") or ""),
     )
+
+
+ACTION_NAMES = {"reattempt": "schedule_reattempt", "address_update": "update_address", "prepaid": "convert_to_prepaid",
+                "rto": "confirm_rto", "opt_out": "opt_out"}
+
+
+def structured_decision(res: A.TurnResult, ctx: dict, lang: str, replies: list[str]) -> dict:
+    """The per-turn structured decision (M3). Built from what the agent actually did, never generated text:
+    intent and extraction come from the parser (or the LLM fallback), action and status from the executor."""
+    nlu = res.nlu or {}
+    pending = (ctx or {}).get("pending") or {}
+    if res.actions:
+        act = res.actions[-1]
+        action, status = ACTION_NAMES.get(act["type"], act["type"]), ("executed" if act["ok"] else f"failed:{act['error']}")
+    elif pending:
+        action, status = ACTION_NAMES.get(pending["type"], pending["type"]), "awaiting_confirmation"
+    elif res.state == A.HUMAN_HANDOFF:
+        action, status = "handoff_to_desk", "done"
+    else:
+        action, status = "reply_only", "none"
+    addr = nlu.get("address") or {}
+    extracted = {k: v for k, v in {
+        "date": nlu.get("date"), "slot": nlu.get("slot"), "night_requested": nlu.get("night_requested") or None,
+        "pincode": addr.get("pincode") or nlu.get("bare_pincode"),
+        "address_line": addr.get("line1"), "landmark": addr.get("landmark"), "city": addr.get("city"),
+    }.items() if v}
+    return {"intent": res.intent, "language": lang, "confidence": nlu.get("confidence"),
+            "understood_by": nlu.get("source", "rules"), "action": action, "action_status": status,
+            "requires_confirmation": res.state == A.AWAITING_CONFIRMATION, "extracted_information": extracted,
+            "next_state": res.state, "reason": res.decision, "customer_reply": " ".join(replies)}
 
 
 def _initial_language(ndr: NdrEvent) -> str:
@@ -188,7 +218,7 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
     agent = A.NdrAgent(view, executor, llm=provider, ops_contact=get_settings().ops_contact)
     res, ctx, lang = await agent.on_message(text, conv.state, dict(conv.context or {}), conv.language)
 
-    msg.intent, msg.nlu, msg.language = res.intent, res.nlu, lang
+    msg.intent, msg.language = res.intent, lang
     conv.language = lang
     conv.context = ctx
     conv.state = res.state
@@ -202,6 +232,7 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
         db.add(LlmUsage(conversation_id=conv.id, model=u["model"], input_tokens=u["input_tokens"],
                         output_tokens=u["output_tokens"], cost_usd=cost_usd(u["input_tokens"], u["output_tokens"])))
     sent = _store_outbound(db, conv, res.replies)
+    msg.nlu = {**(res.nlu or {}), "decision": structured_decision(res, ctx, lang, sent)}
     api_action = ", ".join(a["type"] for a in res.actions) or None
     api_result = ", ".join(("ok" if a["ok"] else f"failed: {a['error']}") for a in res.actions) or None
     add_timeline(db, shipment, "CUSTOMER_MESSAGE", conversation=conv, customer_text=masked,
@@ -227,8 +258,23 @@ async def _handle_silence(db: Session, conv: Conversation, shipment: Shipment, n
         conv.handoff_reason = res.handoff_reason
         conv.outcome = _merge_outcome(conv.outcome, res.outcome)
         add_timeline(db, shipment, "HANDOFF", conversation=conv, ai_decision=res.decision)
+        if res.handoff_reason == "no_reply" and conv.source != "eval":
+            await _maybe_voice_call(db, conv, shipment, ndr)
     db.commit()
     return sent
+
+
+async def _maybe_voice_call(db: Session, conv: Conversation, shipment: Shipment, ndr: NdrEvent) -> None:
+    from app.services.voice import request_call
+
+    view = shipment_view(shipment, ndr)
+    phone = shipment.customer.phone if shipment.customer else None
+    res = await request_call(phone, conv.language, view.brand, view.item)
+    if res:
+        add_timeline(db, shipment, "VOICE_CALL_QUEUED" if res["status"] != "failed" else "VOICE_CALL_FAILED",
+                     conversation=conv, ai_decision=f"silent after reminder: voice call via {res['provider']}",
+                     api_action="voice_call", api_result=res["status"],
+                     detail={k: v for k, v in res.items() if k != "provider"})
 
 
 # ------------------------------------------------------------------ desk operations

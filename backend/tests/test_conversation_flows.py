@@ -351,3 +351,38 @@ def test_simulator_stop_does_not_silence_other_shipments_with_same_placeholder_p
     asyncio.run(stop())
     conv_b, opener, _ = asyncio.run(go(b["awb"]))
     assert conv_a.state == "OPTED_OUT" and opener and conv_b.state == "WAITING_FOR_CUSTOMER"
+
+
+def test_pincode_from_another_metro_updates_the_city(fake):
+    from app.agents.pincodes import city_for_pincode, resolve_city
+    assert city_for_pincode("560038") == "Bengaluru" and city_for_pincode("999999") is None
+    assert resolve_city("560038", None, "Mumbai", "400013") == "Bengaluru"
+    assert resolve_city("400021", None, "Mumbai", "400013") == "Mumbai"       # same district: unchanged
+    assert resolve_city("560038", "Mysuru", "Mumbai", "400013") == "Mysuru"    # stated city wins
+    assert resolve_city("123456", None, "Mumbai", "400013") == "Mumbai"       # unknown prefix: keep
+    c = Chat(fake, "ADDRESS_ISSUE", "en")
+    c.shipment["address"]["city"] = "Mumbai"
+    old_pin = c.shipment["address"]["pincode"]
+    target = "560038" if not old_pin.startswith("560") else "400021"
+    r = c.say(f"Address is Flat 9, Rose Villa, near Lake Park, pincode {target}")
+    c.say("yes")
+    assert c.shipment["address"]["pincode"] == target
+    assert c.shipment["address"]["city"] == city_for_pincode(target)
+
+
+def test_voice_call_hook_is_off_by_default_and_simulated_when_enabled(fake):
+    from app.core.config import get_settings
+    c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "ta")
+    c.say(), c.say()
+    kinds = [e.kind for e in c.db.scalars(select(TimelineEvent).where(TimelineEvent.conversation_id == c.conv.id))]
+    assert "VOICE_CALL_QUEUED" not in kinds
+    get_settings().voice_provider = "simulated"
+    try:
+        d = Chat(fake, "CUSTOMER_NOT_REACHABLE", "ta")
+        d.say(), d.say()
+        ev = d.db.scalar(select(TimelineEvent).where(TimelineEvent.conversation_id == d.conv.id,
+                                                     TimelineEvent.kind == "VOICE_CALL_QUEUED"))
+        assert ev is not None and ev.api_result == "queued_simulated" and d.conv.state == "HUMAN_HANDOFF"
+        assert "டெலிவரி" in ev.detail["script"] and d.ndr["customer"]["phone"] not in str(ev.detail)
+    finally:
+        get_settings().voice_provider = "none"

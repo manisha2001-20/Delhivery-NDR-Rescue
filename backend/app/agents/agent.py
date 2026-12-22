@@ -26,6 +26,7 @@ from app.agents import templates as tpl
 from app.agents.dates import SLOTS, allowed_dates, today_ist, validate_reattempt
 from app.agents.llm import IntentProvider
 from app.agents.nlu_rules import Understanding, classify
+from app.agents.pincodes import resolve_city
 from app.core.pii import redact_for_llm
 
 log = logging.getLogger("agent")
@@ -80,6 +81,7 @@ class ShipmentView:
     greeting: str = ""
     known_names: list[str] = field(default_factory=list)
     known_address_parts: list[str] = field(default_factory=list)
+    pincode: str = ""
 
 
 @dataclass
@@ -440,7 +442,8 @@ class NdrAgent:
             return TurnResult(replies=[self._r("ask_landmark", lang)], state=COLLECTING_ADDRESS,
                               decision="asked for a landmark")
         ctx["pending"] = {"type": "address_update", "line1": addr["line1"], "landmark": addr.get("landmark") or "",
-                          "city": addr.get("city") or self.s.city, "pincode": addr["pincode"]}
+                          "city": resolve_city(addr["pincode"], addr.get("city"), self.s.city, self.s.pincode),
+                          "pincode": addr["pincode"]}
         return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
                           decision="address complete and pincode serviceable: asked to confirm")
 

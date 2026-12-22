@@ -84,9 +84,20 @@ class PIIFilter(logging.Filter):
             msg = record.getMessage()
         except Exception:  # pragma: no cover
             return True
-        record.msg = PHONE_RE.sub("[PHONE]", EMAIL_RE.sub("[EMAIL]", msg))
+        msg = PHONE_RE.sub("[PHONE]", EMAIL_RE.sub("[EMAIL]", msg))
+        record.msg = LOG_PINCODE_RE.sub("[PINCODE]", msg)
         record.args = None
         return True
+
+
+LOG_PINCODE_RE = re.compile(r"(?<![\w-])[1-9]\d{5}(?![\w-])")
+
+
+def protect_logger(name: str) -> None:
+    """Attach the PII filter to a library logger that has its own handlers (e.g. uvicorn)."""
+    for h in logging.getLogger(name).handlers:
+        if not any(isinstance(f, PIIFilter) for f in h.filters):
+            h.addFilter(PIIFilter())
 
 
 def configure_logging(level: int = logging.INFO) -> None:

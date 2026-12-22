@@ -119,3 +119,15 @@ import pytest as _pytest
 def test_opt_out_variants_are_never_read_as_anything_else(text):
     from app.agents.nlu_rules import classify
     assert classify(text).intent == "opt_out"
+
+
+def test_log_filter_masks_phone_email_and_pincode():
+    import logging
+
+    from app.core.pii import PIIFilter
+    rec = logging.LogRecord("x", logging.INFO, "f", 1, "call %s at a@b.com, pin %s, awb DLVS2E4AB1FF, 2026-12-22",
+                            ("9876543210", "411021"), None)
+    PIIFilter().filter(rec)
+    out = rec.getMessage()
+    assert "9876543210" not in out and "a@b.com" not in out and "411021" not in out
+    assert "DLVS2E4AB1FF" in out and "2026-12-22" in out
