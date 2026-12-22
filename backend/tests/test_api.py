@@ -352,3 +352,40 @@ def test_secret_key_change_gives_a_clear_error_then_heals_on_restart(api, fake, 
     assert again.status_code == 200 and again.json()["conversation_id"] == cid  # same conversation
     r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
     assert r.status_code == 200 and r.json()["state"] == "AWAITING_CONFIRMATION"
+
+
+def test_ops_token_whitespace_is_trimmed_on_both_sides(api, monkeypatch):
+    from app.core.config import Settings, get_settings
+    from app.core.security import AUTH_LIMITER, check_ops_token
+    # Server side: a value pasted into the dashboard with spaces or a newline.
+    monkeypatch.setenv("OPS_TOKEN", "  padded-token-value-1234\n")
+    assert Settings().ops_token == "padded-token-value-1234"
+    monkeypatch.setenv("OPS_TOKEN", "   ")
+    assert Settings().ops_token == ""  # whitespace-only is empty, so production still refuses it
+    # Header side: surrounding whitespace on the sent token.
+    AUTH_LIMITER.failures.clear()
+    try:
+        right = get_settings().ops_token
+        assert check_ops_token(f"  {right}\t", "client-a") is True
+        assert check_ops_token("   ", "client-a") is False and not AUTH_LIMITER.failures.get("client-a")  # blank = anonymous, not a guess
+        assert check_ops_token(f"{right}x", "client-a") is False  # inner characters still matter
+        assert check_ops_token("tökén", "client-a") is False  # non-ASCII is a wrong token, not a 500
+        assert api.post("/api/auth/check", headers={"X-Ops-Token": right}).status_code == 200
+    finally:
+        AUTH_LIMITER.failures.clear()
+
+
+def test_production_refuses_a_whitespace_padded_short_token(monkeypatch):
+    import pytest
+    from fastapi.testclient import TestClient
+    from app.core import config
+    from app.main import app
+    for k, v in {"APP_ENV": "production", "OPS_TOKEN": "  short  ", "SECRET_KEY": "a-real-production-secret-value"}.items():
+        monkeypatch.setenv(k, v)
+    config.get_settings.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="Refusing to start"):
+            with TestClient(app):
+                pass
+    finally:
+        config.get_settings.cache_clear()

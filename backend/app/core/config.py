@@ -4,7 +4,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parents[3]
@@ -102,6 +102,14 @@ class Settings(BaseSettings):
     whatsapp_max_send_attempts: int = 3
 
     data_dir: str = Field(default_factory=default_data_dir)
+
+    @field_validator("ops_token", mode="before")
+    @classmethod
+    def _strip_ops_token(cls, v):
+        # A token pasted into a hosting dashboard can carry a stray space or newline; that whitespace
+        # is never part of the secret. Stripped before the production strength check, so a token
+        # that is only whitespace still counts as empty and is refused.
+        return v.strip() if isinstance(v, str) else v
 
     @property
     def cors_origin_list(self) -> list[str]:

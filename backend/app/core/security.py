@@ -60,12 +60,13 @@ AUTH_LIMITER = FailedAuthLimiter()
 
 def check_ops_token(token: str | None, client: str) -> bool:
     """True for the right token; raises 429 while a client is locked out. Wrong tokens count."""
+    token = (token or "").strip()  # surrounding whitespace from a copy-paste is not part of the token
     if not token:
         return False  # anonymous, PII-masked reads are never locked out
     if AUTH_LIMITER.blocked(client):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                             detail="Too many wrong ops tokens; try again in a few minutes")
-    if hmac.compare_digest(token, get_settings().ops_token):
+    if hmac.compare_digest(token.encode(), get_settings().ops_token.encode()):  # bytes: non-ASCII input cannot raise
         return True
     AUTH_LIMITER.fail(client)
     return False
