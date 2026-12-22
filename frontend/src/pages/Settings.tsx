@@ -27,7 +27,7 @@ export default function SettingsPage() {
   })
   const runSync = useMutation({
     mutationFn: () => api.post<{ started: boolean; reason?: string }>('/api/sync'),
-    onSuccess: (r) => { r.started ? toast.success('Sync started') : toast.info(r.reason || 'Not started'); qc.invalidateQueries({ queryKey: ['sync'] }) },
+    onSuccess: (r) => { if (r.started) toast.success('Sync started'); else toast.info(r.reason || 'Not started'); qc.invalidateQueries({ queryKey: ['sync'] }) },
     onError: (e) => toast.error(e.message),
   })
   const sandbox = useMutation({
