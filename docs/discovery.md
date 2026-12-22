@@ -1,41 +1,57 @@
-# Discovery notes: Dellivery NDR rescue pilot
+# Discovery: Dellivery NDR rescue pilot
 
-Sources: client brief, kick-off transcript, the 2,000-event NDR feed, 300 labelled conversations, and the live TMS sandbox (probed on 22 Dec 2026). Facts marked **[probed]** were checked against the sandbox, not assumed.
+Sources: client brief, kick-off transcript, the 2,000-event NDR feed, 300 labelled conversations, and the live TMS sandbox. **[probed]** marks facts checked against the sandbox on 22 Dec 2026.
 
-## The problem in numbers
-- 18% of COD shipments fail the first attempt. The 40-person desk reaches about 35% of these customers, usually too late. Each RTO costs the brand ₹150–200.
-- Pilot goals (4 weeks): RTO 31% → < 24%, re-attempt success > 70%, median time to resolve < 2 h, cost per rescue ≤ ₹10.
-- Feed mix (2,000 events, all COD): not reachable 757 · address issue 462 · asked for later 270 · refused 266 · COD not ready 245. Preferred language: Hindi 675, English 452, Tamil 260, unknown 613.
+## 1. Target users
+| User | Need |
+|---|---|
+| COD customers whose delivery failed (north India Hinglish, UP/Bihar Hindi script, Tamil Nadu Tamil) | A quick, polite way to fix the delivery in their own language |
+| NDR desk, 40 agents (Fatima) | See every conversation; take over angry, confused or silent cases; no spreadsheet calling |
+| Ops head (Ritu) | Rescues, RTO rate, time to resolve, cost per rescue |
+| Brands | No unapproved promises; their tone and the actions they allow |
+| TMS team (Karan) | No double-booked re-attempts; respect for 30 req/min; resilience to 500s |
 
-## What each stakeholder actually needs
-| Who | Need | How the build answers it |
-|---|---|---|
-| Ritu (ops head) | Rescue count, cost per rescue, every conversation visible | Overview KPIs, AI cost per rescue, inbox with takeover |
-| Fatima (desk lead) | Hinglish, Hindi script and Tamil; end abuse politely; one reminder then the desk | 4-language parser and templates; abuse → polite close; silence → one reminder → hand-off |
-| Karan (TMS) | No double-booking, respect 30 req/min, survive 500s, poll because webhooks drop | Idempotency key on every write plus our own ledger; sliding-window limiter; backoff; poller plus webhook |
-| Legal | No phone numbers or addresses in third-party AI logs; STOP is final | Redaction before any LLM call (tested); opt-out written to the TMS and kept locally; suppression check before every send |
-| Brands | No refunds, discounts or free delivery | The LLM never writes replies; templates only; an outgoing-text guard in 4 languages also blocks desk replies |
+## 2. Current workflow
+The courier marks an NDR in the TMS. The desk exports it to a spreadsheet and phones customers. Only about 35% are reached, usually after the shipment is already marked for return. The outcome is keyed into the TMS by hand, if at all.
 
-## Rules that shaped the design
-1. **Never double-book.** **[probed]** Without an `Idempotency-Key` the sandbox applies a duplicate write twice. With one, it replays the first response (`idempotent-replay: true`) even if the body differs. So the key is derived from (tenant, AWB, NDR id, action, canonical payload) and stored before the call.
-2. **Validate before writing.** **[probed]** Dates must fall from today to today+3, no Sunday (`BAD_DATE`). Slots are morning, afternoon or evening only (`BAD_SLOT`). Pincodes must be 6 digits (`BAD_PINCODE`) and serviceable (`NOT_SERVICEABLE`; `GET /v1/pincodes/{pin}` returns valid and serviceable). Only prepaid conversion is supported (`BAD_MODE`).
-3. **The TMS will accept things it shouldn't.** **[probed]** It allows a re-attempt after an RTO is confirmed, so we block that locally. After opt-out, writes return `409 OPTED_OUT`.
-4. **Confirm, then write, then reply.** The customer must say yes to a summary of the exact change. The success message is sent only after a 2xx from the TMS. On failure the customer is told honestly and the desk takes over; the same key is retried later.
-5. **Unreliable sandbox.** 500s are retried with jittered exponential backoff. 429 honours `Retry-After`. Our own limiter keeps each key at or below 30 requests per 60 s.
+## 3. Business problem
+18% of COD shipments fail the first attempt. Each RTO costs the brand ₹150–200 in two-way freight, and brands are leaving over RTO rates (31% on pilot brands). The fixable causes dominate the feed: not reachable 757, address issue 462, asked for later 270, COD not ready 245. Only 266 of the 2,000 are outright refusals.
 
-## Ambiguities and the calls we made
-- **Eval contract.** The pack gives no request or response schema beyond the challenge text. We implemented the endpoints exactly as specified, and also return `state` and `outcome` as additional fields.
-- **"Today to 3 days ahead"** includes today **[probed]**. The agent offers the next plain future days, because a same-day retry right after a failure rarely works. Today is still accepted if the customer asks for it.
-- **Opt-out scope.** STOP is per customer (phone) on the console. Sandbox-created NDRs all share one placeholder phone **[probed]**, so evaluator and simulator conversations opt out per shipment. Otherwise one STOP would silence unrelated test cases.
-- **Address city.** Customers rarely restate the city. We keep the shipment's city when only the line, landmark and pincode change. Known gap: a pincode from another city is written with the old city name.
-- **"I never ordered this."** Per Ritu: don't argue. We ask once to confirm the return, and only on yes write RTO. A change of mind ("deliver tomorrow instead") cancels the RTO proposal.
+## 4. Proposed AI solution
+A chat agent contacts every NDR within minutes, in the customer's language. It offers the right fix for the failure reason: a new slot (today to +3, no Sunday), a corrected address (with the pincode checked against the TMS), online payment instead of cash, or a confirmed return. It writes the result to the TMS exactly once, and replies only after the TMS confirms. An ops console shows every conversation, its timeline and the metrics, and lets the desk take over at any point.
 
-## Measuring honestly
-- 300 gold conversations replayed end to end against an in-memory TMS that enforces the same rules: **300/300**. The parser was built while reading these samples, so this is an upper bound, not a forecast.
-- A held-out set of 48 phrasings, written separately and not used for tuning, scored **42/48 (87.5%) on its first run** (Tamil 72.7%). One miss was a safety issue (a Tamil opt-out read as refusal) and was fixed afterwards, giving 43/48. The other misses fall back to a clarifying question or to the LLM.
-- Live sandbox smoke run, with a fresh tenant per run: one conversation per gold action, TMS state verified after each, no duplicate events.
+**Why mostly rules and not an LLM:** the 300 labelled conversations show 9 outcomes and 5 reasons. A deterministic 4-language parser handles them for ₹0, and Claude is a fallback for unclear messages, seeing redacted text only. Replies come only from approved templates, so promises the brand never approved are impossible.
 
-## Open questions for Dellivery
-1. The WhatsApp provider and number (the pilot console simulates the channel).
-2. Should a cross-city pincode trigger a city question or a desk review?
-3. Retention period for conversation transcripts.
+## 5–7. Success metrics
+| Metric | Baseline | Pilot target (4 weeks) | Where it is measured |
+|---|---|---|---|
+| RTO rate, pilot brands | 31% | **< 24%** | TMS; console: RTO confirmed vs rescued |
+| Re-attempt success | n/a | **> 70%** | delivered after a scheduled re-attempt (needs TMS delivery events) |
+| Customers reached | ~35% | **100% contacted within 30 min** | console: contacted / total NDR |
+| Median time to resolve | days | **< 2 h** | console |
+| AI cost per rescued shipment | n/a | **≤ ₹10** | console: recorded LLM tokens ÷ rescues |
+| Business value | | at 1,000 NDRs/day, each extra 10% rescued saves ₹15–20k/day in RTO freight | |
+
+## 8. Scope (built)
+TMS polling and webhook intake; a conversation agent for all 5 failure reasons in English, Hindi, Hinglish and Tamil; slot, address with pincode validation, prepaid and RTO write-backs with idempotency; one reminder, then the desk; STOP opt-out; abuse handling; human takeover and resume; a shipment timeline; metrics; brand settings; an evaluation harness; and a voice-call hook (simulated).
+
+## 9. Non-scope
+A live WhatsApp Business number (the channel is simulated, while the agent path is the production one); real telephony; refunds, discounts and any pricing change; changing courier routing; customer identity verification beyond the TMS record; payment collection itself (the TMS sends the link).
+
+## 10. Risks and mitigations
+| Risk | Mitigation |
+|---|---|
+| Double-booked re-attempt (couriers penalised) | **[probed]** Without an `Idempotency-Key` the sandbox applies duplicates twice. We derive a key from (tenant, AWB, NDR, action, payload) and store it before the call; replays return the first result |
+| Sandbox 500s, 429s, 30 req/min | Jittered exponential backoff; 429 honours `Retry-After`; a per-key sliding-window limiter; outcome-unknown writes are retried later with the same key, and the customer is told honestly in the meantime |
+| Invalid writes | **[probed]** `BAD_DATE` (outside today..+3, Sunday), `BAD_SLOT`, `BAD_PINCODE`, `NOT_SERVICEABLE`, `BAD_MODE`. Everything is validated before the write |
+| The TMS accepts a re-attempt after RTO **[probed]** | Local guard on terminal statuses |
+| Promises (a 10% discount was billed to us last year) | Template-only replies, plus an outgoing guard in 4 languages, also on desk replies |
+| Legal: PII to third-party AI; STOP | Redaction before any LLM call (tested); opt-out written to the TMS and kept locally; suppression before every send |
+| Misunderstood messages | Confirm-before-write; unclear ×3 → desk. Held-out phrasings: 42/48 on the first run (Tamil weakest) |
+| Wrong city when only the pincode changes | The city is derived from metro pincode prefixes; otherwise the shipment's city is kept |
+| Webhook drops events | Polling is the source of truth; upserts are idempotent |
+
+## Calls we made on ambiguities
+- "Today to 3 days ahead" includes today **[probed]**. The agent suggests the next days, but accepts today if asked.
+- STOP is per phone on the console. Sandbox-created NDRs share one placeholder phone **[probed]**, so evaluator and simulator conversations opt out per shipment.
+- "I never ordered this": don't argue (Ritu). Confirm once, then write RTO. A change of mind cancels it.

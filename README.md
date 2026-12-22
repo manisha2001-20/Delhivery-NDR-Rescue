@@ -10,12 +10,14 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2). See [docs/dis
 - **Acts only after confirmation.** Dates (today to +3, no Sunday), slots and pincodes are validated, the pincode against the TMS. The customer confirms the exact change before any write.
 - **Writes back exactly once.** Each write carries an `Idempotency-Key` and is recorded in a local ledger, so retries never double-book. The success message is sent only after the TMS confirms.
 - **Follows the hard rules.** STOP is final (TMS opt-out plus local suppression), there are no promises of refunds, discounts or free delivery, abuse gets a polite close, and a silent customer gets one reminder before going to the desk.
-- **Gives ops a console.** Overview KPIs, a masked shipment list, a WhatsApp-style inbox with takeover, desk actions, an agent playground, eval analytics, brand settings and API logs.
+- **Gives ops a console.** Overview KPIs, a masked shipment list, a WhatsApp-style inbox with takeover, desk actions, an agent playground, eval analytics, brand settings and API logs. It works on phones (drawer menu, list/thread view) and has a jump-to-AWB box.
+- **Explains every decision.** Each customer message stores a structured decision: intent, language, confidence, action, action status, whether confirmation is needed, the extracted fields and the next state. It is shown under the message in the console and returned as `decisions` by the eval API.
+- **Optional extras, off unless configured.** Pincode serviceability (TMS). A voice-call hook for silent customers: `VOICE_PROVIDER=simulated` records the call request and script in the customer's language, and no telephony vendor is connected. Claude fallback (`ANTHROPIC_API_KEY`). None of them can break the core flow.
 
 ## Results (measured, not assumed)
 | What | Result |
 |---|---|
-| Unit, flow and API tests | **98 passed** (`cd backend && pytest`) |
+| Unit, flow and API tests | **102 passed** (`cd backend && pytest`) |
 | 300 gold conversations, replayed end to end (outcome + exact TMS writes + safety checks) | **300/300**. The parser was built while reading these samples, so treat this as an upper bound |
 | 48 held-out phrasings (written separately, not used for tuning), single-message intent + slot | **42/48 (87.5%) on the first run**; Tamil weakest (72.7%). One safety miss (a Tamil opt-out) was then fixed, giving 43/48. The rest fall back to a clarifying question or the LLM |
 | Live TMS sandbox, fresh tenant, through the eval endpoints, TMS state verified | **9/9** (one per gold action), no duplicate events |
@@ -31,7 +33,7 @@ POST /api/eval/conversations
 
 POST /api/eval/conversations/{conversation_id}/messages
 {"messages": [{"text": "..."}]}          # [] means the customer stayed silent
-→ 200 {"messages": [{"text": "..."}], "state": "...", "outcome": "..."}
+→ 200 {"messages": [{"text": "..."}], "state": "...", "outcome": "...", "decisions": [{"intent": "...", "action": "...", ...}]}
 ```
 Replies are returned only after any TMS write has completed. Starting the same AWB twice returns the same conversation. Errors: 401 bad TMS key, 404 unknown AWB or conversation, 503 TMS unavailable.
 
@@ -64,12 +66,13 @@ Docker (API + Postgres + console): `docker compose up --build`.
 ## Security notes
 - No secrets in the repo. Keys come from the environment, and tenant TMS keys are stored Fernet-encrypted and identified by fingerprint.
 - Console reads mask names, phones and address lines. Unmasked data and every mutation need the server-checked `X-Ops-Token`.
-- Logs pass through a PII filter. API logs never contain keys or tokens.
+- Logs, including uvicorn's, pass through a PII filter that masks phones, emails and pincodes. API logs never contain keys or tokens.
 - Customer messages are treated as data. Prompt injection can't trigger actions, because writes need validation plus an explicit yes, and the LLM can only return an intent label.
 
 ## Known limitations
 - No live WhatsApp number. The console's simulator and the eval API use the same agent path.
-- When only the line, landmark and pincode change, the shipment's existing city is kept. A pincode from another city is written with the old city name.
+- When a customer changes the pincode without naming a city, the city comes from a table of 16 metro pincode prefixes. Outside those metros, the shipment's existing city is kept.
+- The voice-call bonus is a hook with a simulated provider only; no call is placed.
 - Tested on SQLite. The Postgres path (psycopg 3, `docker-compose.yml`, `render.yaml`) is configured but has not been run here.
 - The rule parser misses unusual phrasings (see the held-out misses in `eval_reports`). These get a clarifying question, or the LLM when it's configured.
 
