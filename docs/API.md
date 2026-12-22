@@ -73,6 +73,7 @@ All take the same optional filters: `days` (look-back window), `brand`, `languag
 | `POST /api/conversations/{id}/actions` 🔒 | `{"action": "reattempt"\|"address_update"\|"prepaid"\|"rto", "payload": {...}}`; validated and idempotent like the agent's own writes |
 | `POST /api/conversations/{id}/simulate/customer` 🔒 | `{"text": "..."}`: reply as the customer (demo) |
 | `POST /api/conversations/{id}/simulate/silence` 🔒 | Customer stays silent (demo) |
+| `POST /api/conversations/{id}/voice-call` 🔒 | Desk asks for a call now. Consent, quiet hours, attempt cap and the pilot allowlist apply; returns `status`, `error` and `placed` (false for simulated or blocked calls) |
 
 ## Operations
 | Endpoint | Notes |
@@ -80,7 +81,7 @@ All take the same optional filters: `days` (look-back window), `brand`, `languag
 | `POST /api/sync` 🔒 | Poll the TMS NDR feed now (`contact_new=true` to also start conversations) |
 | `GET /api/sync/status` | Last run, result, error |
 | `POST /api/webhooks/tms?token=...` | TMS NDR webhook (token = `TMS_WEBHOOK_TOKEN`); upserts are idempotent |
-| `POST /api/sandbox/ndr` 🔒 | Create a real NDR in the TMS sandbox and start the conversation |
+| `POST /api/sandbox/ndr` 🔒 | `{"reason_code", "language", "channel": "web"\|"whatsapp"}`: create a real NDR in the TMS sandbox and start the conversation. `whatsapp` (pilot test mode) needs the WhatsApp settings and `PILOT_TEST_PHONE`, and delivers to that number only |
 | `GET /api/brands`, `PUT /api/brands/{id}` 🔒 | Tone, languages, allowed actions, greeting, sign-off, voice-call toggle (greeting/sign-off are checked for promises) |
 | `GET /api/logs` | TMS call log (`limit`, `errors_only`), keys removed |
 | `POST /api/agent/understand` | `{"text": "..."}`: what the parser understands, without side effects |

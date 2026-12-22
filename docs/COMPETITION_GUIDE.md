@@ -74,10 +74,10 @@ Backoff with jitter, `Retry-After` on 429, a 30/min per-key limiter. If the outc
 Names, phones and address lines are masked in every console view unless the server-checked ops token is present; customer phones are stored hashed; logs pass a PII filter and never record query strings; CSV exports have no identity; Claude sees only redacted text; TMS keys are encrypted at rest; the private dataset is not in the repository.
 
 **Is WhatsApp live?**
-No. The Cloud API integration is complete (signed webhooks, dedupe, outbox with delivery ticks, 24 h template rule, STOP, retries) and tested against mocks of Meta's API. Going live needs a verified business number and an approved template; a pilot allowlist prevents messaging real people by accident, because sandbox NDRs share one placeholder phone.
+No. The Cloud API integration is complete (signed webhooks, dedupe, outbox with delivery ticks, 24 h template rule, STOP, retries) and tested against mocks of Meta's API. A free live test is ready to run with Meta's test number in pilot mode (the conversation goes to the tester's own phone); production needs a verified business number and an approved NDR template. An allowlist prevents messaging real people by accident, because sandbox NDRs share one placeholder phone.
 
 **Are the voice calls real?**
-Only with `VOICE_PROVIDER=twilio` and a Twilio account, which is not connected. In simulated mode nothing is dialled and the console says "not placed (simulation)". Consent, quiet hours (20:00–09:00 IST), "don't call me" in any language, opt-out and a 2-attempt cap apply either way.
+Only with `VOICE_PROVIDER=twilio` and a Twilio account, which is not connected; even then, only to the pilot phone or allowlisted numbers. In simulated mode nothing is dialled and the console says "not placed (simulation)". Consent, quiet hours (20:00–09:00 IST), "don't call me" in any language, opt-out and a 2-attempt cap apply either way.
 
 **Does it scale?**
 Measured single-instance p50 latencies are 4–18 ms on PostgreSQL with 2,044 NDRs; lists filter and page in SQL. The TMS limit (30 req/min per key) is the real ceiling, enforced by the limiter. For several instances, the in-process lockout, breaker and scheduler would move to Redis or database locks; migrations already use an advisory lock.

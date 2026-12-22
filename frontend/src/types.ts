@@ -204,6 +204,7 @@ export type AppConfig = {
   supported_actions: string[]
   voice_provider?: string
   whatsapp_configured?: boolean
+  pilot_phone_set?: boolean
 }
 
 export type EvalRunSummary = {

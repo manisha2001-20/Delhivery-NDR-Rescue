@@ -127,7 +127,8 @@ def latest_conversation(db: Session, shipment: Shipment, ndr: NdrEvent) -> Conve
 
 async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb: str, *, source: str = "live",
                              ndr_raw: dict | None = None, check_shipment: bool = True,
-                             channel: str = "web") -> tuple[Conversation, list[str], bool]:
+                             channel: str = "web", pilot_recipient: str | None = None,
+                             ) -> tuple[Conversation, list[str], bool]:
     """Start (or return the existing) conversation for the shipment's current NDR.
     Returns (conversation, opener messages, created)."""
     if ndr_raw is None:
@@ -149,7 +150,8 @@ async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb
 
     lang = _initial_language(ndr)
     conv = Conversation(tenant_id=tenant.id, shipment_id=shipment.id, ndr_event_id=ndr.id, source=source,
-                        state=A.NEW, language=lang, context={}, channel=channel)
+                        state=A.NEW, language=lang, channel=channel,
+                        context={"pilot_recipient": pilot_recipient} if pilot_recipient else {})
     db.add(conv)
     db.flush()
     if is_suppressed(db, tenant, shipment, scope_for(tenant, conv)):
@@ -395,3 +397,11 @@ def _done_kwargs(agent: A.NdrAgent, row, lang: str) -> dict:
         url = (row.response or {}).get("payment_link")
         return {"link": agent._r("payment_link", lang, url=url) if url else ""}
     return {}
+
+
+def recipient_phone(conv: Conversation | None, shipment: Shipment) -> str:
+    """Where WhatsApp messages and calls for this conversation go: the pilot tester's own number
+    for a pilot-mode test conversation, otherwise the customer's number from the TMS."""
+    from app.core.phones import normalize_phone
+    pilot = ((conv.context or {}).get("pilot_recipient") if conv else None) or ""
+    return normalize_phone(pilot or (shipment.customer.phone if shipment.customer else ""))

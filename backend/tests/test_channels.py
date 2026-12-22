@@ -169,6 +169,27 @@ def test_whatsapp_conversations_reply_in_the_customers_language(api, fake, wa, l
     assert fake.write_counts[(c.ndr["awb"], "reattempt")] == 1
 
 
+def test_meta_test_template_and_parameterised_templates(api, fake, wa, monkeypatch):
+    import asyncio
+    from app.services.channels import flush_outbox
+    s = get_settings()
+    monkeypatch.setattr(s, "whatsapp_opener_template", "hello_world")
+    monkeypatch.setattr(s, "whatsapp_template_language", "en_US")
+    c = wa_chat(fake, lang="hi")
+    asyncio.run(flush_outbox(c.db))
+    t = wa.sent[-1]["template"]
+    assert t == {"name": "hello_world", "language": {"code": "en_US"}}  # no components for hello_world
+    monkeypatch.setattr(s, "whatsapp_opener_template", "ndr_failed_delivery")
+    monkeypatch.setattr(s, "whatsapp_template_language", "")
+    monkeypatch.setattr(s, "whatsapp_template_params", "brand,item")
+    c2 = wa_chat(fake, lang="ta")
+    asyncio.run(flush_outbox(c2.db))
+    t = wa.sent[-1]["template"]
+    assert t["language"]["code"] == "ta"
+    params = [p["text"] for p in t["components"][0]["parameters"]]
+    assert len(params) == 2 and PHONE not in " ".join(params)
+
+
 def test_meta_retries_are_deduplicated(api, fake, wa):
     c = wa_chat(fake)
     assert signed(api, inbound("wamid.dup", "tomorrow evening")).json()["handled"] == 1
@@ -239,10 +260,13 @@ class TwilioMock:
 
 
 @pytest.fixture()
-def twilio(monkeypatch):
+def twilio(monkeypatch, fake):
+    """A configured Twilio pilot: the test customers' numbers are on the pilot allowlist."""
     s = get_settings()
+    listed = ",".join({e["customer"]["phone"] for e in fake.ndrs.values() if e.get("customer", {}).get("phone")})
     for k, v in {"voice_provider": "twilio", "twilio_account_sid": "AC" + "0" * 32, "twilio_auth_token": "tw-token",
-                 "twilio_from_number": "+15005550006", "public_base_url": "https://ndr.example.test"}.items():
+                 "twilio_from_number": "+15005550006", "public_base_url": "https://ndr.example.test",
+                 "whatsapp_recipient_allowlist": listed}.items():
         monkeypatch.setattr(s, k, v)
     mock = TwilioMock()
     monkeypatch.setattr(voice.TwilioVoice, "transport", httpx.MockTransport(mock))
@@ -359,6 +383,64 @@ def test_unanswered_call_is_retried_once_after_the_wait_then_stops(api, fake, tw
     c.db.commit()
     assert asyncio.run(voice.retry_due_calls(c.db)) == 0  # VOICE_MAX_ATTEMPTS = 2
     assert len(twilio.calls) == 2
+
+
+def test_real_calls_only_go_to_allowlisted_numbers(fake, twilio, monkeypatch):
+    monkeypatch.setattr(get_settings(), "whatsapp_recipient_allowlist", "")
+    c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "en")
+    call = _call(c, NOON)
+    assert call.status == "blocked" and "allowlist" in call.error and twilio.calls == []
+
+
+def test_pilot_mode_routes_whatsapp_and_calls_to_the_testers_own_number(api, fake, wa, twilio, monkeypatch):
+    import asyncio
+    from app.services.channels import flush_outbox
+    pilot = "9123456780"
+    monkeypatch.setattr(get_settings(), "pilot_test_phone", "+91 " + pilot)
+    monkeypatch.setattr(get_settings(), "whatsapp_recipient_allowlist", pilot)
+    monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)  # independent of the time the test runs
+    from tests.test_conversation_flows import ndr_with
+    e = ndr_with(fake, "CUSTOMER_NOT_REACHABLE", "hi")
+    from app.database.session import SessionLocal
+    from app.services import conversations as convs
+    from app.services.tenants import console_tenant, make_client
+    db = SessionLocal()
+
+    async def start():
+        async with make_client("tms_fake_key") as cl:
+            return await convs.start_conversation(db, console_tenant(db), cl, e["awb"], source="simulator",
+                                                  channel="whatsapp", pilot_recipient=pilot)
+    conv, _, _ = asyncio.run(start())
+    asyncio.run(flush_outbox(db))
+    assert wa.sent and all(m["to"] == "91" + pilot for m in wa.sent)  # never the TMS customer phone
+    r = signed(api, inbound("wamid.pilot1", "कल शाम को भेज दीजिए", phone="91" + pilot))
+    assert r.json()["handled"] == 1 and wa.sent[-1]["to"] == "91" + pilot
+    signed(api, inbound("wamid.pilot2", "हाँ", phone="91" + pilot))
+    assert fake.write_counts[(e["awb"], "reattempt")] == 1
+    # "Call now" from the desk calls the same pilot number
+    db.expire_all()
+    out = api.post(f"/api/conversations/{conv.id}/voice-call", headers={"X-Ops-Token": "test-ops-token"})
+    assert out.status_code == 200, out.text
+    assert twilio.calls and twilio.calls[-1]["To"] == ["+91" + pilot]
+
+
+def test_desk_call_now_reports_honestly(api, fake, monkeypatch):
+    c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "en")
+    url = f"/api/conversations/{c.conv.id}/voice-call"
+    hdr = {"X-Ops-Token": "test-ops-token"}
+    assert api.post(url).status_code == 401
+    monkeypatch.setattr(get_settings(), "voice_provider", "none")
+    assert api.post(url, headers=hdr).status_code == 400
+    monkeypatch.setattr(get_settings(), "voice_provider", "simulated")
+    monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)
+    r = api.post(url, headers=hdr).json()
+    assert r["status"] == "simulated" and r["placed"] is False
+
+
+def test_whatsapp_sandbox_ndr_needs_configuration_and_a_pilot_phone(api, fake):
+    r = api.post("/api/sandbox/ndr", json={"reason_code": "CUSTOMER_NOT_REACHABLE", "channel": "whatsapp"},
+                 headers={"X-Ops-Token": "test-ops-token"})
+    assert r.status_code == 400 and "PILOT_TEST_PHONE" in r.json()["detail"]
 
 
 def test_simulated_provider_never_claims_a_placed_call(fake, monkeypatch):

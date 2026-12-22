@@ -128,7 +128,8 @@ def twilio_signature_ok(url: str, params: dict, signature: str | None) -> bool:
     return hmac.compare_digest(digest, signature)
 
 
-def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, now: datetime) -> str | None:
+def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, now: datetime,
+                  desk_initiated: bool = False) -> str | None:
     s = get_settings()
     brand = db.get(Brand, shipment.brand_id) if shipment.brand_id else None
     if brand is not None and not brand.voice_calls_enabled:
@@ -137,7 +138,7 @@ def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, no
         return "customer opted out"
     if conv is not None and (conv.context or {}).get("no_calls"):
         return "customer asked not to be called"
-    if conv is not None and conv.mode == "human":
+    if conv is not None and conv.mode == "human" and not desk_initiated:
         return "desk has taken over"
     hour = now.astimezone(IST).hour
     if hour >= s.voice_quiet_start_hour or hour < s.voice_quiet_end_hour:
@@ -146,7 +147,8 @@ def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, no
 
 
 async def request_call(db: Session, conv: Conversation | None, shipment: Shipment, ndr: NdrEvent | None, *,
-                       language: str, brand: str, item: str, now: datetime | None = None) -> VoiceCall | None:
+                       language: str, brand: str, item: str, now: datetime | None = None,
+                       desk_initiated: bool = False) -> VoiceCall | None:
     """Create and place one call attempt, or record why it was not placed. Never raises."""
     from app.services.actions import add_timeline
 
@@ -164,11 +166,17 @@ async def request_call(db: Session, conv: Conversation | None, shipment: Shipmen
                      status="queued", language=language, script=call_script(language, brand, item))
     db.add(call)
     db.flush()
-    blocked = consent_block(db, conv, shipment, now)
+    from app.services.conversations import recipient_phone
+    blocked = consent_block(db, conv, shipment, now, desk_initiated)
+    s = get_settings()
+    if not blocked and provider.name == "twilio" and recipient_phone(conv, shipment) not in (
+            s.whatsapp_allowlist | ({s.pilot_phone} if s.pilot_phone else set())):
+        # Real calls only to numbers someone deliberately listed: sandbox NDRs share one placeholder phone.
+        blocked = "recipient is not on the pilot allowlist"
     if blocked:
         call.status, call.error = "blocked", blocked
     else:
-        phone = to_e164_india(shipment.customer.phone if shipment.customer else "")
+        phone = to_e164_india(recipient_phone(conv, shipment))
         try:
             call.status, call.external_id = await provider.place_call(call, phone)
         except Exception as exc:  # optional service: never break the conversation

@@ -11,6 +11,7 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | [docs/API.md](docs/API.md) | Every endpoint, including the evaluation contract |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Render + Vercel + PostgreSQL, step by step, with a verification checklist |
 | [docs/TESTING.md](docs/TESTING.md) | Test and evaluation report: what was run, and the real results |
+| [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) | Connecting real Claude, WhatsApp and Twilio accounts: steps, costs, verification |
 | [docs/COMPETITION_GUIDE.md](docs/COMPETITION_GUIDE.md) | 20-minute walkthrough, demo and failure scenarios, evaluator questions and answers |
 
 ## What it does
@@ -28,13 +29,14 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 ## Results (measured on 22 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
 | What | Result |
 |---|---|
-| Automated tests (`cd backend && pytest`) | **168 passed on SQLite and 168 passed on PostgreSQL 16.2**, no network or private data needed |
+| Automated tests (`cd backend && pytest`) | **173 passed on SQLite and 173 passed on PostgreSQL 16.2**, no network or private data needed |
 | 300 gold conversations replayed end to end (outcome + exact TMS writes + safety checks) | **300/300**. The parser was built while reading these samples, so treat this as an upper bound |
 | 48 held-out phrasings, never used for tuning (single-message intent + slot) | **43/48 (89.6%)**; Tamil weakest (81.8%). The 5 misses fall to "unclear", where the agent asks again or Claude takes over |
 | Live TMS sandbox through the evaluation endpoints, API on PostgreSQL, TMS state read back | **9/9** (one per gold action), no duplicate events |
 | Claude fallback against the real Anthropic endpoint | Failure path verified (rejected key: no answer, rules stand, breaker opens, 0 ms afterwards). **Classification accuracy with a real key: not measured yet** (no key on the build machine); `scripts/llm_live_check.py` runs it |
 | API latency on PostgreSQL (2,044 NDRs, p50) | 4 ms health, 10–18 ms metrics, 9 ms shipment list, 11 ms conversation detail, 11 ms CSV export |
-| Browser workflow audit (Playwright, desktop + phone) | 13/13 workflows pass |
+| Browser workflow audit (Playwright, desktop + phone) | 14/14 workflows pass |
+| WhatsApp and Twilio against their real endpoints | Credential checks reach Meta's Graph API and Twilio's API and report their errors (invalid credentials → 401, reported cleanly). **No real message or call sent yet**: needs accounts, see [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) |
 
 Reproduce: `python scripts/run_eval.py` (offline) and `python scripts/live_smoke.py --api http://localhost:8000` (real sandbox).
 
@@ -59,7 +61,7 @@ cd backend
 python -m venv .venv && . .venv/Scripts/activate      # Windows Git Bash; on macOS/Linux: . .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --port 8000    # SQLite by default; migrations run on start
-pytest                              # 168 tests, about 55 s
+pytest                              # 173 tests, about 60 s
 
 cd ../frontend
 npm install
@@ -82,7 +84,9 @@ Each is off unless configured, and none can break the core flow. All settings ar
 | WhatsApp Business Cloud API | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, an approved `WHATSAPP_OPENER_TEMPLATE`, and `WHATSAPP_RECIPIENT_ALLOWLIST`. Webhook: `https://<api>/api/whatsapp/webhook` | Webhook answers 404; web chat and simulator only |
 | Voice calls | `VOICE_PROVIDER=simulated`, or `twilio` with `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `PUBLIC_BASE_URL` | No calls |
 
-Check the Claude fallback against the real API: `cd backend && python ../scripts/llm_live_check.py` (a few cents; `--unavailable` checks the failure path for free).
+**Pilot test mode:** set `PILOT_TEST_PHONE` to your own number. Sandbox NDRs created in Settings with channel "WhatsApp to my pilot phone" are delivered to it, and the desk's **Call now** calls it, never the TMS customer phone (every sandbox NDR shares one placeholder number). Real calls only go to that number or the allowlist.
+
+Check credentials (free, read-only): `cd backend && python ../scripts/integration_check.py claude|whatsapp|twilio`. Claude accuracy: `python ../scripts/llm_live_check.py` (about $0.09). Step-by-step account setup: [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md).
 
 ## Deploy
 Backend on Render (Docker web service + PostgreSQL from `render.yaml`), frontend on Vercel (root `frontend`, `VITE_API_URL` = the Render URL). Steps, costs and a post-deploy checklist: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
@@ -95,7 +99,7 @@ Backend on Render (Docker web service + PostgreSQL from `render.yaml`), frontend
 - WhatsApp webhooks are HMAC-verified; Twilio callbacks are signature-verified.
 
 ## Known limitations
-- **No live WhatsApp number or Twilio account is connected.** Both integrations are complete and tested against mocked provider APIs (protocol, signatures, retries, status tracking), but no real message or call has been sent. Going live needs a verified Meta business number with an approved template, and a Twilio account.
+- **No live WhatsApp number or Twilio account is connected.** Both integrations are complete and tested against mocked provider APIs (protocol, signatures, retries, status tracking, pilot routing), and their credential checks reach the real APIs, but no real message or call has been sent. A free live WhatsApp test is possible with Meta's test number; real calls to Indian mobiles likely need a paid Twilio upgrade. See [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md).
 - **Claude accuracy with a real key is not measured.** The integration, its safety limits and its failure handling are tested; `scripts/llm_live_check.py` produces the accuracy numbers once `ANTHROPIC_API_KEY` is set.
 - The rule parser misses unusual phrasings (5 of 48 held-out). They get a clarifying question, or Claude when configured.
 - When a customer changes the pincode without naming a city, the city comes from a table of 16 metro pincode prefixes; outside those, the shipment's existing city is kept.

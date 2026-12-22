@@ -8,14 +8,14 @@ Everything below was run on 22 Dec 2026 on the build machine (Windows 11, Python
 
 | Database | Result |
 |---|---|
-| SQLite | **168 passed** (55 s) |
-| PostgreSQL 16.2 | **168 passed** (83 s) |
+| SQLite | **173 passed** (57 s) |
+| PostgreSQL 16.2 | **173 passed** (75 s) |
 
 | File | Tests | Covers |
 |---|---|---|
 | `test_understanding.py` | 49 | Intent, day, slot, address and pincode extraction in en/hi/hinglish/ta; STOP in every script; "sun" is not Sunday; log PII filter |
 | `test_conversation_flows.py` | 32 | Every failure reason end to end against a TMS double that mirrors the sandbox rules: confirm-before-write, exactly-once writes, STOP, abuse, promises refused, reminder then desk, takeover/resume, TMS 500/429/timeouts, write failures told honestly, simulated voice, injection right after the opener writes nothing |
-| `test_channels.py` | 25 | WhatsApp: disabled → 404, verification handshake, forged/unsigned → 401, payload shapes, template then text, delivery ticks never downgrade, Meta retry dedupe, STOP, pilot allowlist, Graph errors retried then failed, Hindi/Hinglish/Tamil end to end, web chat unaffected. Voice: Twilio call per language, consent/quiet hours/attempt cap, "don't call me", signed callbacks, keypress → desk without writes, Twilio rejection, no-answer retry up to the cap, simulated never claims a call. Old-schema database upgraded in place |
+| `test_channels.py` | 30 | WhatsApp: disabled → 404, verification handshake, forged/unsigned → 401, payload shapes, template then text, delivery ticks never downgrade, Meta retry dedupe, STOP, pilot allowlist, Graph errors retried then failed, Hindi/Hinglish/Tamil end to end, web chat unaffected. Voice: Twilio call per language, consent/quiet hours/attempt cap, "don't call me", signed callbacks, keypress → desk without writes, Twilio rejection, no-answer retry up to the cap, simulated never claims a call; real calls only to allowlisted numbers; pilot mode routes WhatsApp and calls to the tester's own number end to end; desk "Call now" reports honestly; WhatsApp sandbox NDR needs configuration; `hello_world` test template and parameterised templates (no customer identity). Old-schema database upgraded in place |
 | `test_api.py` | 24 | Evaluation contract, PII masking and reveal, metrics and filters, funnel, CSV without PII, SQL list filters and paging (conversations and shipments), health/readiness/503, JSON logs, ops-token lockout (per client behind the proxy), TMS webhook token |
 | `test_llm_fallback.py` | 19 | Request shape (structured output, fallbacks, fenced customer text), 429 retry then success, persistent 429 / 529 / timeout → rules, refusal / schema_enforcement_failed / max_tokens ignored, invalid label rejected, circuit breaker, no key → no provider, an ambiguous message per language, LLM "yes" cannot confirm, LLM cannot supply an address, low confidence ignored, weekday mapping |
 | `test_tms_client.py` | 11 | Auth header, missing/bad key, every page of the NDR feed, lookup by AWB, retry after 500 then success, retries exhausted → unavailable, 429 waits for `Retry-After`, limiter stays under 30/min, writes require an idempotency key, idempotent replay does not double-book, business errors not retried |
@@ -61,6 +61,18 @@ None of them causes a wrong write: "unclear" leads to a clarifying question (or 
 
 Whatever Claude answers, the safety properties hold because they are enforced in code and tested: it cannot confirm an action, supply an address, write a reply or call the TMS.
 
+## 4b. WhatsApp and Twilio credential checks against the real APIs
+
+`scripts/integration_check.py` with deliberately invalid credentials (free, nothing sent):
+
+| Check | Result |
+|---|---|
+| `whatsapp` with an invalid token | Meta Graph API answered 401 "Invalid OAuth access token"; reported as FAIL, exit 1 |
+| `twilio` with an invalid SID/token | Twilio answered 401; reported as "credentials rejected", exit 1 |
+| Any service with no credentials | Lists exactly which variables are missing; nothing is sent |
+
+With real accounts, the same script confirms the sending number, template, Twilio account type and number ownership, and (only with `--send-test` / `--call-test`) sends one message or call to `PILOT_TEST_PHONE`. **No real WhatsApp message or phone call has been sent yet.**
+
 ## 5. Running system checks (API on PostgreSQL)
 
 | Check | Result |
@@ -89,7 +101,7 @@ Latency, 30 requests each, 2,044 NDRs and 30 conversations:
 
 `npm run build` (TypeScript `tsc -b` + Vite) and `npm run lint` (oxlint): clean.
 
-Playwright audit against the built console and the PostgreSQL API, desktop 1440 px and phone 390 px: **13/13 workflows pass**: shipment filter + search, paging, shipment detail, takeover → desk reply → blocked promise (422 by design) → hand back, simulator reply, timeline, decision panel, agent playground, brand save, wrong-token error, overview filters + status tiles + CSV export honouring filters, mobile drawer navigation, AWB jump box.
+Playwright audit against the built console and the PostgreSQL API, desktop 1440 px and phone 390 px: **14/14 workflows pass**: shipment filter + search, paging, shipment detail, takeover → desk reply → blocked promise (422 by design) → hand back, simulator reply, timeline, decision panel, agent playground, brand save, wrong-token error, overview filters + status tiles + CSV export honouring filters, desk "Call now" in simulated mode labelled as not dialled, mobile drawer navigation, AWB jump box.
 
 ## 7. Not tested
 

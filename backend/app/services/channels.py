@@ -34,7 +34,8 @@ def _gate(db: Session, msg: Message, conv: Conversation, shipment: Shipment) -> 
     s = get_settings()
     if not s.whatsapp_enabled:
         return "WhatsApp is not configured"
-    phone = normalize_phone(shipment.customer.phone if shipment.customer else "")
+    from app.services.conversations import recipient_phone
+    phone = recipient_phone(conv, shipment)
     if phone not in s.whatsapp_allowlist:
         return "recipient is not on the pilot allowlist"
     stop_id = db.scalar(select(Message.id).where(Message.conversation_id == conv.id, Message.direction == "inbound",
@@ -61,14 +62,17 @@ async def flush_outbox(db: Session, client: WhatsAppClient | None = None, limit:
             db.commit()
             continue
         client = client or WhatsAppClient()
-        to = normalize_phone(shipment.customer.phone)
+        from app.services.conversations import recipient_phone
+        to = recipient_phone(conv, shipment)
         in_window = conv.last_customer_at is not None and utcnow() - as_utc(conv.last_customer_at) < WINDOW
         msg.send_attempts += 1
         try:
             if in_window:
                 wamid = await client.send_text("91" + to, msg.text)
             elif s.whatsapp_opener_template:
-                wamid = await client.send_template("91" + to, s.whatsapp_opener_template, conv.language)
+                wamid = await client.send_template("91" + to, s.whatsapp_opener_template, conv.language,
+                                                   params=template_params(shipment),
+                                                   language_code=s.whatsapp_template_language)
                 msg.delivery_error = f"sent as template '{s.whatsapp_opener_template}' (24 h window closed)"
             else:
                 msg.delivery_status = "not_sent"
@@ -91,6 +95,15 @@ async def flush_outbox(db: Session, client: WhatsAppClient | None = None, limit:
     return counts
 
 
+def template_params(shipment: Shipment) -> list[str]:
+    """Values for the template's body variables, from WHATSAPP_TEMPLATE_PARAMS (brand, item, awb).
+    No customer name, phone or address is ever put into a template."""
+    values = {"brand": shipment.brand.name if shipment.brand else "your brand",
+              "item": ((shipment.items or [{}])[0].get("name") or "order"), "awb": shipment.awb}
+    keys = [k.strip() for k in get_settings().whatsapp_template_params.split(",") if k.strip()]
+    return [values[k] for k in keys if k in values]
+
+
 def apply_statuses(db: Session, batch: WebhookBatch) -> int:
     n = 0
     for st in batch.statuses:
@@ -108,6 +121,15 @@ def apply_statuses(db: Session, batch: WebhookBatch) -> int:
 
 def find_conversation(db: Session, tenant, phone: str) -> Conversation | None:
     from app.services.ingest import phone_hash
+
+    pilot = get_settings().pilot_phone
+    if pilot and normalize_phone(phone) == pilot:  # the pilot tester answers their latest test conversation
+        recent = db.scalars(select(Conversation).where(Conversation.tenant_id == tenant.id,
+                                                       Conversation.channel == "whatsapp")
+                            .order_by(Conversation.created_at.desc()).limit(50)).all()
+        for c in recent:
+            if normalize_phone((c.context or {}).get("pilot_recipient") or "") == pilot:
+                return c
 
     customer = db.scalar(select(Customer).where(Customer.tenant_id == tenant.id,
                                                 Customer.phone_hash == phone_hash(tenant, phone)))

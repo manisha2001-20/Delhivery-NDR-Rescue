@@ -137,6 +137,7 @@ def public_config():
             "auto_contact_new_ndrs": s.auto_contact_new_ndrs, "sync_interval_seconds": s.sync_interval_seconds,
             "opt_out_scope": s.opt_out_scope, "ops_contact": s.ops_contact, "languages": list(LANGS),
             "voice_provider": s.voice_provider, "whatsapp_configured": s.whatsapp_enabled,
+            "pilot_phone_set": bool(s.pilot_phone),
             "states": A.ALL_STATES, "supported_actions": sorted(A.SUPPORTED_ACTIONS)}
 
 
@@ -535,20 +536,56 @@ class SandboxNdrIn(BaseModel):
     reason_code: str
     language: str | None = None
     customer_name: str = Field(default="Demo Customer", max_length=80)
+    channel: str = Field(default="web", pattern="^(web|whatsapp)$")
 
 
 @router.post("/sandbox/ndr")
 async def sandbox_ndr(body: SandboxNdrIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    s = get_settings()
+    pilot = None
+    if body.channel == "whatsapp":
+        # Pilot test mode only: the conversation goes to the tester's own number, never to the TMS phone.
+        if not s.whatsapp_enabled or not s.pilot_phone:
+            raise HTTPException(400, "WhatsApp pilot needs the WHATSAPP_* settings and PILOT_TEST_PHONE")
+        pilot = s.pilot_phone
     tenant = _console(db)
     try:
         async with make_client(tenant_api_key(tenant)) as client:
             raw = await client.create_sandbox_ndr(body.reason_code, body.language or "en", body.customer_name,
                                                   idempotency_key=f"sandbox-{uuid.uuid4().hex}")
             conv, opener, _ = await convs.start_conversation(db, tenant, client, raw["awb"], source="simulator",
-                                                             ndr_raw=raw)
+                                                             ndr_raw=raw, channel=body.channel, pilot_recipient=pilot)
     except TmsError as exc:
         raise HTTPException(502, f"TMS error: {exc.code}: {exc.message}")
-    return {"awb": raw["awb"], "conversation_id": conv.id, "messages": opener}
+    sent = None
+    if body.channel == "whatsapp":
+        from app.services.channels import flush_outbox
+        sent = await flush_outbox(db)
+    return {"awb": raw["awb"], "conversation_id": conv.id, "messages": opener, "channel": body.channel,
+            "whatsapp": sent}
+
+
+@router.post("/conversations/{cid}/voice-call")
+async def desk_voice_call(cid: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    """The desk asks for a call now. Consent, quiet hours, the attempt cap and the pilot allowlist
+    still apply; the response says what actually happened (simulated calls are never 'placed')."""
+    from app.services import voice
+    conv = db.get(Conversation, cid)
+    if conv is None:
+        raise HTTPException(404, "Conversation not found")
+    if voice.get_voice_provider() is None:
+        raise HTTPException(400, "Voice calls are off (VOICE_PROVIDER=none or Twilio not fully configured)")
+    shipment = db.get(Shipment, conv.shipment_id)
+    ndr = db.get(NdrEvent, conv.ndr_event_id) if conv.ndr_event_id else None
+    item = (shipment.items[0].get("name") if shipment.items else "") or ""
+    call = await voice.request_call(db, conv, shipment, ndr, language=conv.language,
+                                    brand=shipment.brand.name if shipment.brand else "your brand", item=item,
+                                    desk_initiated=True)
+    db.commit()
+    if call is None:
+        raise HTTPException(409, f"Attempt limit reached ({get_settings().voice_max_attempts} per NDR)")
+    return {"id": call.id, "provider": call.provider, "status": call.status, "error": call.error,
+            "placed": call.status not in ("simulated", "blocked", "failed")}
 
 
 @router.post("/sync")

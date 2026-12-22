@@ -131,7 +131,10 @@ class WhatsAppClient:
         return await self._post({"messaging_product": "whatsapp", "recipient_type": "individual", "to": to,
                                  "type": "text", "text": {"preview_url": False, "body": body[:4096]}})
 
-    async def send_template(self, to: str, name: str, language: str) -> str:
+    async def send_template(self, to: str, name: str, language: str, params: list[str] | None = None,
+                            language_code: str = "") -> str:
         log.info("whatsapp template %s -> %s", name, mask_phone(to))
-        return await self._post({"messaging_product": "whatsapp", "to": to, "type": "template",
-                                 "template": {"name": name, "language": {"code": TEMPLATE_LANG.get(language, "en")}}})
+        template: dict = {"name": name, "language": {"code": language_code or TEMPLATE_LANG.get(language, "en")}}
+        if params:
+            template["components"] = [{"type": "body", "parameters": [{"type": "text", "text": p[:60]} for p in params]}]
+        return await self._post({"messaging_product": "whatsapp", "to": to, "type": "template", "template": template})

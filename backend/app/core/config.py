@@ -26,6 +26,9 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     tms_webhook_token: str = ""  # shared secret in the TMS webhook URL (?token=...)
+    # Pilot test mode: your own 10-digit number. Sandbox NDRs created from the console with channel
+    # 'whatsapp' are delivered to it (and 'Call now' calls it) instead of the placeholder customer phone.
+    pilot_test_phone: str = ""
     trusted_proxy_hops: int = 0  # 1 on Render: client IP = right-most X-Forwarded-For entry
     log_format: str = "text"  # text | json (one JSON object per line)
     database_url: str = f"sqlite:///{(ROOT_DIR / 'backend' / 'ndr_rescue.db').as_posix()}"
@@ -88,6 +91,11 @@ class Settings(BaseSettings):
     whatsapp_verify_token: str = ""      # echoed back during webhook verification
     whatsapp_api_version: str = "v21.0"
     whatsapp_opener_template: str = ""   # approved utility template for the first, business-initiated message
+    # Language code the template was approved in, for every conversation (Meta's test template
+    # hello_world exists only as en_US). Empty: per conversation language (en, hi, ta).
+    whatsapp_template_language: str = ""
+    # Body variables of the template, in order: any of brand, item, awb. Empty for hello_world.
+    whatsapp_template_params: str = ""
     # Pilot guard: real messages go only to these numbers (comma separated). Sandbox NDRs all carry
     # one placeholder phone that may belong to a real person, so an empty list sends nothing.
     whatsapp_recipient_allowlist: str = ""
@@ -103,6 +111,11 @@ class Settings(BaseSettings):
     def whatsapp_enabled(self) -> bool:
         return all([self.whatsapp_access_token, self.whatsapp_phone_number_id, self.whatsapp_app_secret,
                     self.whatsapp_verify_token])
+
+    @property
+    def pilot_phone(self) -> str:
+        from app.core.phones import normalize_phone
+        return normalize_phone(self.pilot_test_phone) if self.pilot_test_phone else ""
 
     @property
     def whatsapp_allowlist(self) -> set[str]:

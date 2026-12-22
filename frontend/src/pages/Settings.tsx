@@ -20,6 +20,7 @@ export default function SettingsPage() {
   const sync = useQuery({ queryKey: ['sync'], queryFn: () => api.get<SyncStatus>('/api/sync/status'), refetchInterval: (q) => (q.state.data?.running ? 2000 : 15000) })
   const [reason, setReason] = useState('CUSTOMER_NOT_REACHABLE')
   const [lang, setLang] = useState('hi')
+  const [channel, setChannel] = useState('web')
 
   const check = useMutation({
     mutationFn: async () => { opsToken.set(token.trim()); await api.post('/api/auth/check') },
@@ -32,7 +33,7 @@ export default function SettingsPage() {
     onError: (e) => toast.error(e.message),
   })
   const sandbox = useMutation({
-    mutationFn: () => api.post<{ awb: string; conversation_id: string }>('/api/sandbox/ndr', { reason_code: reason, language: lang, customer_name: 'Demo Customer' }),
+    mutationFn: () => api.post<{ awb: string; conversation_id: string }>('/api/sandbox/ndr', { reason_code: reason, language: lang, customer_name: 'Demo Customer', channel }),
     onSuccess: (r) => { toast.success(`Sandbox NDR ${r.awb} created and customer contacted`); nav(`/conversations/${r.conversation_id}`) },
     onError: (e) => toast.error(e.message),
   })
@@ -74,7 +75,14 @@ export default function SettingsPage() {
             <Select value={lang} onChange={(e) => setLang(e.target.value)} aria-label="Language">
               {['en', 'hi', 'ta'].map((l) => <option key={l} value={l}>{LANG_LABEL[l]}</option>)}
             </Select>
+            <Select value={channel} onChange={(e) => setChannel(e.target.value)} aria-label="Channel">
+              <option value="web">Web chat (simulator)</option>
+              <option value="whatsapp" disabled={!(cfg.data?.whatsapp_configured && cfg.data?.pilot_phone_set)}>WhatsApp to my pilot phone</option>
+            </Select>
             <Button variant="primary" type="submit" loading={sandbox.isPending} disabled={!hasToken}><PackagePlus className="size-3.5" />Create NDR</Button>
+            {!(cfg.data?.whatsapp_configured && cfg.data?.pilot_phone_set) && (
+              <p className="w-full text-xs text-ink-3">WhatsApp option: needs the WHATSAPP_* settings and PILOT_TEST_PHONE (your own number) on the server. Customers' numbers are never used for tests.</p>
+            )}
           </form>
         </Card>
         <Card title="Runtime configuration" subtitle="Set through environment variables on the server">

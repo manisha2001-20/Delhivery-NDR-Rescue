@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, AlertTriangle, ArrowLeft, Bot, BrainCircuit, Check, CheckCheck, Clock, Hand, Lock, MessageCircle, PhoneCall, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, opsToken } from '@/lib/api'
-import type { ChatMessage, ConversationDetail, ConversationSummary, Paged, VoiceCallRow } from '@/types'
+import type { AppConfig, ChatMessage, ConversationDetail, ConversationSummary, Paged, VoiceCallRow } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, ModeBadge, OutcomeBadge, Pill, Select, Spinner, StateBadge } from '@/components/ui'
 import { Timeline } from '@/components/Timeline'
 import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL, timeAgo } from '@/lib/format'
@@ -220,6 +220,18 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
   const [date, setDate] = useState('')
   const [slot, setSlot] = useState('morning')
   const [addr, setAddr] = useState({ line1: '', landmark: '', city: c.shipment.city || '', pincode: '' })
+  const cfg = useQuery({ queryKey: ['config'], queryFn: () => api.get<AppConfig>('/api/config') })
+  const callNow = useMutation({
+    mutationFn: () => api.post<{ status: string; error: string | null; placed: boolean }>(`/api/conversations/${c.id}/voice-call`),
+    onSuccess: (r) => {
+      if (r.placed) toast.success(`Call ${r.status}`)
+      else if (r.status === 'simulated') toast.info('Simulated: call recorded, nothing was dialled')
+      else toast.error(`Not called: ${r.error ?? r.status}`)
+      onDone()
+    },
+    onError: (e) => toast.error(e.message),
+  })
+  const voiceOn = !!cfg.data?.voice_provider && cfg.data.voice_provider !== 'none'
   const act = useMutation({
     mutationFn: () => {
       const payload = action === 'reattempt' ? { date, slot } : action === 'address_update' ? addr : {}
@@ -246,6 +258,11 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
         <dt className="text-ink-3">Source</dt><dd>{c.source}</dd>
         <dt className="text-ink-3">Started</dt><dd>{dateTime(c.created_at)}</dd>
       </dl>
+      {canAct && voiceOn && !c.shipment.opted_out && (
+        <Button size="sm" className="w-full" onClick={() => callNow.mutate()} loading={callNow.isPending}>
+          <PhoneCall className="size-3.5" />{cfg.data?.voice_provider === 'simulated' ? 'Call now (simulated)' : 'Call now'}
+        </Button>
+      )}
       {!!c.voice_calls?.length && <VoiceCalls calls={c.voice_calls} />}
       {canAct && c.mode === 'human' && !s.opted_out && (
         <form className="space-y-2 rounded-lg border border-line p-3" onSubmit={(e) => { e.preventDefault(); act.mutate() }}>
