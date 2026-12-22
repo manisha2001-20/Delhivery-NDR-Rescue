@@ -33,10 +33,10 @@ A chat agent contacts every NDR within minutes, in the customer's language. It o
 | Business value | | at 1,000 NDRs/day, each extra 10% rescued saves ₹15–20k/day in RTO freight | |
 
 ## 8. Scope (built)
-TMS polling and webhook intake; a conversation agent for all 5 failure reasons in English, Hindi, Hinglish and Tamil; slot, address with pincode validation, prepaid and RTO write-backs with idempotency; one reminder, then the desk; STOP opt-out; abuse handling; human takeover and resume; a shipment timeline; metrics; brand settings; an evaluation harness; and a voice-call hook (simulated).
+TMS polling and webhook intake; a conversation agent for all 5 failure reasons in English, Hindi, Hinglish and Tamil; slot, address with pincode validation, prepaid and RTO write-backs with idempotency; one reminder, then the desk; STOP opt-out; abuse handling; human takeover and resume; a shipment timeline; a filterable dashboard with CSV reports; brand settings; an evaluation harness; PostgreSQL with migrations; health checks and structured logs. Integrations built and tested against mocks, off until credentials are configured: WhatsApp Business Cloud API, Twilio voice calls (simulated mode available), Claude fallback.
 
 ## 9. Non-scope
-A live WhatsApp Business number (the channel is simulated, while the agent path is the production one); real telephony; refunds, discounts and any pricing change; changing courier routing; customer identity verification beyond the TMS record; payment collection itself (the TMS sends the link).
+Operating a live WhatsApp Business number or telephony account during the challenge (needs Meta business verification, an approved template and a Twilio account; the code is ready and the console says clearly when a channel is simulated); refunds, discounts and any pricing change; changing courier routing; customer identity verification beyond the TMS record; payment collection itself (the TMS sends the link).
 
 ## 10. Risks and mitigations
 | Risk | Mitigation |
@@ -47,7 +47,7 @@ A live WhatsApp Business number (the channel is simulated, while the agent path 
 | The TMS accepts a re-attempt after RTO **[probed]** | Local guard on terminal statuses |
 | Promises (a 10% discount was billed to us last year) | Template-only replies, plus an outgoing guard in 4 languages, also on desk replies |
 | Legal: PII to third-party AI; STOP | Redaction before any LLM call (tested); opt-out written to the TMS and kept locally; suppression before every send |
-| Misunderstood messages | Confirm-before-write; unclear ×3 → desk. Held-out phrasings: 42/48 on the first run (Tamil weakest) |
+| Misunderstood messages | Confirm-before-write; unclear ×3 → desk; Claude fallback for unclear text. Held-out phrasings: 42/48 on the first run, 43/48 now (Tamil weakest) |
 | Wrong city when only the pincode changes | The city is derived from metro pincode prefixes; otherwise the shipment's city is kept |
 | Webhook drops events | Polling is the source of truth; upserts are idempotent |
 
@@ -55,3 +55,11 @@ A live WhatsApp Business number (the channel is simulated, while the agent path 
 - "Today to 3 days ahead" includes today **[probed]**. The agent suggests the next days, but accepts today if asked.
 - STOP is per phone on the console. Sandbox-created NDRs share one placeholder phone **[probed]**, so evaluator and simulator conversations opt out per shipment.
 - "I never ordered this": don't argue (Ritu). Confirm once, then write RTO. A change of mind cancels it.
+
+## Additional risks found while building
+| Risk | Mitigation |
+|---|---|
+| Every sandbox NDR carries the same placeholder phone **[probed]**, which may belong to a real person | WhatsApp sends only to an explicit pilot allowlist; voice calls are simulated unless Twilio is configured |
+| Behind Render's proxy all clients share one address, so a brute-force lockout could lock out the whole desk | The lockout keys on the address Render's proxy appends (`TRUSTED_PROXY_HOPS`); forged headers are ignored |
+| "sun" read as Sunday ("when the sun goes down", Hinglish "sun bhai" = "listen") | Bare "sun" no longer means Sunday; tested in every language |
+| A wrong LLM answer causing an action | The LLM can only relabel intent; its "yes" never confirms; it cannot supply an address; low-confidence answers are ignored |

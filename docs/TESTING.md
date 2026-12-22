@@ -1,0 +1,99 @@
+# Testing and evaluation report
+
+Everything below was run on 22 Dec 2026 on the build machine (Windows 11, Python 3.11, Node 20, PostgreSQL 16.2). Nothing is estimated. Where something was **not** tested, this report says so.
+
+## 1. Automated tests
+
+`cd backend && pytest` (SQLite) and `TEST_DATABASE_URL=postgresql://.../ndr_test pytest` (PostgreSQL).
+
+| Database | Result |
+|---|---|
+| SQLite | **168 passed** (55 s) |
+| PostgreSQL 16.2 | **168 passed** (83 s) |
+
+| File | Tests | Covers |
+|---|---|---|
+| `test_understanding.py` | 49 | Intent, day, slot, address and pincode extraction in en/hi/hinglish/ta; STOP in every script; "sun" is not Sunday; log PII filter |
+| `test_conversation_flows.py` | 32 | Every failure reason end to end against a TMS double that mirrors the sandbox rules: confirm-before-write, exactly-once writes, STOP, abuse, promises refused, reminder then desk, takeover/resume, TMS 500/429/timeouts, write failures told honestly, simulated voice, injection right after the opener writes nothing |
+| `test_channels.py` | 25 | WhatsApp: disabled → 404, verification handshake, forged/unsigned → 401, payload shapes, template then text, delivery ticks never downgrade, Meta retry dedupe, STOP, pilot allowlist, Graph errors retried then failed, Hindi/Hinglish/Tamil end to end, web chat unaffected. Voice: Twilio call per language, consent/quiet hours/attempt cap, "don't call me", signed callbacks, keypress → desk without writes, Twilio rejection, no-answer retry up to the cap, simulated never claims a call. Old-schema database upgraded in place |
+| `test_api.py` | 24 | Evaluation contract, PII masking and reveal, metrics and filters, funnel, CSV without PII, SQL list filters and paging (conversations and shipments), health/readiness/503, JSON logs, ops-token lockout (per client behind the proxy), TMS webhook token |
+| `test_llm_fallback.py` | 19 | Request shape (structured output, fallbacks, fenced customer text), 429 retry then success, persistent 429 / 529 / timeout → rules, refusal / schema_enforcement_failed / max_tokens ignored, invalid label rejected, circuit breaker, no key → no provider, an ambiguous message per language, LLM "yes" cannot confirm, LLM cannot supply an address, low confidence ignored, weekday mapping |
+| `test_tms_client.py` | 11 | Auth header, missing/bad key, every page of the NDR feed, lookup by AWB, retry after 500 then success, retries exhausted → unavailable, 429 waits for `Retry-After`, limiter stays under 30/min, writes require an idempotency key, idempotent replay does not double-book, business errors not retried |
+| `test_database.py` | 5 | Migrations equal the models; legacy database stamped, not recreated; unique idempotency key; rollback; 20 parallel starts → one conversation |
+| `test_eval_harness.py` | 3 | Dataset shape, consistency of the full offline report, no Sunday bookings when "today" is a Friday |
+
+Migrations: `alembic upgrade head`, `downgrade base`, `upgrade head` on PostgreSQL and SQLite, then compared with the models: no differences.
+
+## 2. Agent accuracy
+
+`cd backend && python ../scripts/run_eval.py` (rules only).
+
+| Set | Result |
+|---|---|
+| 300 gold conversations, replayed end to end; scored on outcome and on what was written (date and slot, address and pincode, prepaid, RTO, opt-out, no extra writes, no promises, reply language, no PII to the LLM) | **300/300**, every check 100% (en 94, hi 69, hinglish 88, ta 49) |
+| 48 held-out phrasings, written separately and never used for tuning; single message, intent + slot | **43/48 (89.6%)**: en 93.3%, hi 90.0%, hinglish 91.7%, ta 81.8% |
+
+The parser was developed while reading the gold samples, so 300/300 is an upper bound; the held-out number is the honest estimate for unseen phrasings. The 5 held-out misses:
+
+| Message | Expected | Got |
+|---|---|---|
+| I didn't place this order, someone else must have | refuse | unclear |
+| paise abhi nahi hai | no_cash | no |
+| किसी अधिकारी से बात करवाइए | human | unclear |
+| ஒரு மனிதரிடம் பேச வேண்டும் | human | unclear |
+| இன்று மழை வருமா? | off_topic | unclear |
+
+None of them causes a wrong write: "unclear" leads to a clarifying question (or the Claude fallback), and "no" in that state only declines. They were deliberately **not** patched into the rules, so the held-out set stays held out.
+
+## 3. Live TMS sandbox
+
+`python scripts/live_smoke.py --api http://localhost:8000`, with the API running on PostgreSQL: a fresh sandbox tenant, real NDRs created in the sandbox, conversations driven through the evaluation endpoints, then the shipment read back from the TMS.
+
+**9/9 passed** (one per gold action: re-attempt, address update, prepaid, RTO, opt-out, no-promise, redirect, abuse, no reply), no duplicate TMS events.
+
+## 4. Claude fallback
+
+| Check | Result |
+|---|---|
+| Offline (mocked API) | 19 tests above |
+| Real Anthropic endpoint, rejected key (`scripts/llm_live_check.py --unavailable`) | 4 calls: each returned no answer (rules stand) in 359–532 ms; breaker opened after the 3rd; the 4th returned in 0 ms with no network call |
+| Real Anthropic endpoint, valid key: 24 ambiguous, incomplete, misleading (prompt injection) and unexpected messages in en/hi/hinglish/ta | **Not run: no `ANTHROPIC_API_KEY` on the build machine.** Run `cd backend && python ../scripts/llm_live_check.py --out ../eval_reports/llm_live.json` and `python ../scripts/run_eval.py --llm` |
+
+Whatever Claude answers, the safety properties hold because they are enforced in code and tested: it cannot confirm an action, supply an address, write a reply or call the TMS.
+
+## 5. Running system checks (API on PostgreSQL)
+
+| Check | Result |
+|---|---|
+| Terminate all 5 database connections of the running API, then 3 requests | 200, 200, 200; readiness `ok` |
+| Security headers | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Request-ID` |
+| Conversation list without a token | names masked (`L*** S****`) |
+| Write without token | 401 |
+| 11th request after 10 wrong tokens | 429; anonymous masked reads still 200 |
+| JSON log lines | path, status, duration, request id; no query strings, no customer data |
+
+Latency, 30 requests each, 2,044 NDRs and 30 conversations:
+
+| Endpoint | p50 | p95 |
+|---|---|---|
+| `/api/health` | 4.1 ms | 6.0 ms |
+| `/api/metrics/overview` | 10.0 ms | 11.4 ms |
+| `/api/metrics/breakdowns` | 17.7 ms | 29.5 ms |
+| `/api/conversations` (filtered) | 13.2 ms | 14.3 ms |
+| `/api/conversations/{id}` | 11.3 ms | 13.9 ms |
+| `/api/shipments` | 9.0 ms (was 170 ms before moving filtering to SQL) | 16.0 ms |
+| `/api/shipments/{awb}` | 10.4 ms | 14.0 ms |
+| `/api/reports/conversations.csv` | 10.6 ms | 12.1 ms |
+
+## 6. Frontend
+
+`npm run build` (TypeScript `tsc -b` + Vite) and `npm run lint` (oxlint): clean.
+
+Playwright audit against the built console and the PostgreSQL API, desktop 1440 px and phone 390 px: **13/13 workflows pass**: shipment filter + search, paging, shipment detail, takeover → desk reply → blocked promise (422 by design) → hand back, simulator reply, timeline, decision panel, agent playground, brand save, wrong-token error, overview filters + status tiles + CSV export honouring filters, mobile drawer navigation, AWB jump box.
+
+## 7. Not tested
+
+- Real WhatsApp messages and real phone calls (no verified Meta number or Twilio account). The protocol handling is tested against mocks shaped like the providers' documented APIs.
+- Claude classification accuracy with a real key (see section 4).
+- Load beyond the single-machine figures above; multi-instance deployment (lockout and breaker counters are per instance).
+- The public deployment (see [DEPLOYMENT.md](DEPLOYMENT.md) for its own checklist and results once deployed).
