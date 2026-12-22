@@ -111,6 +111,28 @@ def test_outgoing_guard_catches_promises():
     assert not check_outgoing("I can't offer discounts or refunds.")
 
 
+import pytest as _pytest  # noqa: E402  (also imported further down)
+
+
+@_pytest.mark.parametrize("text", [
+    "We will refund you 100%", "We'll refund your order today", "I can refund it right away",
+    "We are going to fully refund you", "You will get your money back", "You'll receive a full refund",
+    "Full refund for you", "Aapke paise wapas mil jayenge", "आपके पैसे वापस मिलेंगे", "உங்கள் பணம் திருப்பி தருகிறோம்",
+])
+def test_outgoing_guard_catches_refund_promises(text):
+    assert check_outgoing(text)
+
+
+@_pytest.mark.parametrize("text", [
+    "I can't offer discounts or refunds.", "We cannot refund this order.", "We can not refund cash on delivery orders.",
+    "We will never refund over chat.", "Refunds are handled by the seller, not by us.",
+    "I'm sorry, I can't offer discounts or refunds. What I can do is arrange another delivery attempt.",
+    "Full refund is not something I can offer.",
+])
+def test_outgoing_guard_allows_honest_refusals(text):
+    assert not check_outgoing(text)
+
+
 import pytest as _pytest
 
 

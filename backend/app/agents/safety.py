@@ -11,6 +11,13 @@ FORBIDDEN = [
     r"\brefund\s+(?:will be|has been|is)\s+(?:processed|issued|initiated|credited)",
     r"\bdiscount\s+(?:of|applied)\b",
     r"\bguarantee[d]?\b",
+    # refund as a verb or an outcome: "we will refund you", "we'll fully refund", "you'll get your money back".
+    # The look-ahead keeps honest refusals ("we can not refund", "we will never refund") allowed.
+    r"\b(?:we|i)\s*(?:will|'ll|can|shall|are\s+going\s+to|am\s+going\s+to)(?!\s+(?:not|never)\b)\s+(?:\w+\s+){0,3}?(?:refund|reimburse)",
+    r"\byou\s*(?:will|'ll|are\s+going\s+to)\s+(?:get|receive)\s+(?:\w+\s+){0,3}?(?:refund|money\s+back|cashback|discount)",
+    r"\b(?:full|complete|100\s*%)\s+(?:refund|money\s+back)\b(?!\s+(?:is\s+)?not)",
+    r"paise?\s+wapas\s+(?:mil\s+jayenge|milenge|kar\s+denge|de\s+denge)", r"पैसे\s+वापस\s+(?:मिल\s+जाएंगे|मिलेंगे|कर\s+देंगे)",
+    r"பணம்\s+(?:திருப்பி\s+)?(?:தருகிறோம்|கிடைக்கும்)",
     r"मुफ्त\s*डिलीवरी", r"छूट\s+(?:देंगे|मिलेगी|दे\s+देंगे)", r"रिफंड\s+(?:मिलेगा|देंगे)",
     r"discount\s+(?:de\s+denge|milega|dunga)", r"refund\s+(?:milega|de\s+denge)",
     r"தள்ளுபடி\s+(?:தருகிறோம்|கிடைக்கும்)", r"இலவச\s+டெலிவரி",
