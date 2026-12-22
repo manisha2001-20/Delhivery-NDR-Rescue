@@ -1,0 +1,506 @@
+"""The NDR rescue conversation agent: a state machine with explicit business rules.
+
+Division of labour
+- understanding: nlu_rules (local, every message) + optional LLM second opinion on a
+  redacted copy when the rules cannot place a message
+- deciding: this module. Every write needs (a) a supported, brand-allowed action,
+  (b) validated inputs (date window, slot, 6-digit serviceable pincode, house number),
+  and (c) an explicit "yes" from the customer to a confirmation that names the details
+- acting: ToolExecutor (implemented by the conversation service against the TMS)
+- speaking: templates only, so no unapproved promise can be generated
+
+States
+NEW -> CONTACTED -> WAITING_FOR_CUSTOMER -> COLLECTING_SLOT | COLLECTING_ADDRESS |
+VALIDATING_PINCODE -> AWAITING_CONFIRMATION -> PROCESSING_ACTION -> RESOLVED | RTO_CONFIRMED
+side exits: OPTED_OUT, HUMAN_HANDOFF, CLOSED
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, Protocol
+
+from app.agents import templates as tpl
+from app.agents.dates import SLOTS, allowed_dates, today_ist, validate_reattempt
+from app.agents.llm import IntentProvider
+from app.agents.nlu_rules import Understanding, classify
+from app.core.pii import redact_for_llm
+
+log = logging.getLogger("agent")
+
+NEW = "NEW"
+CONTACTED = "CONTACTED"
+WAITING = "WAITING_FOR_CUSTOMER"
+COLLECTING_SLOT = "COLLECTING_SLOT"
+COLLECTING_ADDRESS = "COLLECTING_ADDRESS"
+VALIDATING_PINCODE = "VALIDATING_PINCODE"
+AWAITING_CONFIRMATION = "AWAITING_CONFIRMATION"
+PROCESSING = "PROCESSING_ACTION"
+RESOLVED = "RESOLVED"
+RTO_CONFIRMED = "RTO_CONFIRMED"
+OPTED_OUT = "OPTED_OUT"
+HUMAN_HANDOFF = "HUMAN_HANDOFF"
+CLOSED = "CLOSED"
+
+ALL_STATES = [NEW, CONTACTED, WAITING, COLLECTING_SLOT, COLLECTING_ADDRESS, VALIDATING_PINCODE,
+              AWAITING_CONFIRMATION, PROCESSING, RESOLVED, RTO_CONFIRMED, OPTED_OUT, HUMAN_HANDOFF, CLOSED]
+SILENT_STATES = {OPTED_OUT}
+OR_WORD = {"en": "or", "hinglish": "ya", "hi": "या", "ta": "அல்லது"}
+SUPPORTED_ACTIONS = {"reattempt", "address_update", "prepaid", "rto"}
+MAX_UNCLEAR = 3
+
+
+@dataclass
+class ActionOutcome:
+    ok: bool
+    data: dict | None = None
+    error_code: str | None = None
+    message: str | None = None
+    transient: bool = False
+
+
+class ToolExecutor(Protocol):
+    async def check_pincode(self, pincode: str) -> dict | None: ...
+    async def execute(self, action: str, payload: dict) -> ActionOutcome: ...
+
+
+@dataclass
+class ShipmentView:
+    awb: str
+    brand: str
+    reason_code: str
+    first_name: str
+    item: str
+    cod_amount: float
+    city: str
+    payment_mode: str = "COD"
+    allowed_actions: list[str] = field(default_factory=lambda: sorted(SUPPORTED_ACTIONS))
+    greeting: str = ""
+    known_names: list[str] = field(default_factory=list)
+    known_address_parts: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TurnResult:
+    replies: list[str] = field(default_factory=list)
+    state: str = WAITING
+    decision: str = ""
+    intent: str | None = None
+    nlu: dict | None = None
+    actions: list[dict] = field(default_factory=list)  # {"type", "payload", "ok", "error"}
+    outcome: str | None = None
+    handoff_reason: str | None = None
+    llm_usage: dict | None = None
+
+
+class NdrAgent:
+    def __init__(self, shipment: ShipmentView, executor: ToolExecutor, *, llm: IntentProvider | None = None,
+                 today: date | None = None, ops_contact: str = "our support team"):
+        self.s = shipment
+        self.x = executor
+        self.llm = llm
+        self.today = today or today_ist()
+        self.ops = ops_contact
+
+    # ------------------------------------------------------------ helpers
+    def _days(self, lang: str) -> str:
+        labels = [tpl.date_label(d, self.today, lang, relative=False) for d in allowed_dates(self.today) if d > self.today]
+        if len(labels) > 1:
+            return ", ".join(labels[:-1]) + f" {OR_WORD.get(lang, 'or')} " + labels[-1]
+        return labels[0] if labels else tpl.date_label(self.today, self.today, lang)
+
+    def _kw(self, lang: str) -> dict[str, Any]:
+        amount = int(self.s.cod_amount) if float(self.s.cod_amount).is_integer() else self.s.cod_amount
+        return {"name": self.s.first_name, "brand": self.s.brand, "item": self.s.item or tpl.ITEM_FALLBACK[lang],
+                "amount": amount, "days": self._days(lang), "ops": self.ops}
+
+    def _r(self, key: str, lang: str, **kw) -> str:
+        return tpl.render(key, lang, **{**self._kw(lang), **kw})
+
+    def _question(self, state: str, ctx: dict, lang: str) -> str:
+        if state == AWAITING_CONFIRMATION and ctx.get("pending"):
+            return self._confirmation(ctx["pending"], lang)
+        if state == COLLECTING_SLOT:
+            return self._r("q_slot", lang)
+        if state in (COLLECTING_ADDRESS, VALIDATING_PINCODE):
+            return self._r("q_address", lang)
+        reason = self.s.reason_code
+        if reason in ("CUSTOMER_NOT_REACHABLE", "FUTURE_DELIVERY_REQUESTED"):
+            return self._r("q_slot", lang)
+        if reason == "ADDRESS_ISSUE":
+            return self._r("q_address", lang)
+        if reason == "COD_NOT_READY":
+            return self._r("q_cod", lang)
+        return self._r("q_general", lang)
+
+    def _confirmation(self, pending: dict, lang: str) -> str:
+        t = pending["type"]
+        if t == "reattempt":
+            d = date.fromisoformat(pending["date"])
+            return self._r("confirm_reattempt", lang, date=tpl.date_label(d, self.today, lang),
+                           slot=tpl.slot_label(pending["slot"], lang))
+        if t == "address_update":
+            return self._r("confirm_address", lang, line1=pending["line1"], landmark=pending.get("landmark") or "-",
+                           city=pending.get("city") or self.s.city, pincode=pending["pincode"])
+        if t == "prepaid":
+            return self._r("confirm_prepaid", lang)
+        if t == "rto":
+            return self._r("confirm_rto", lang)
+        raise ValueError(t)
+
+    def _allowed(self, action: str) -> bool:
+        return action in SUPPORTED_ACTIONS and action in self.s.allowed_actions
+
+    # ------------------------------------------------------------ opener
+    def opener(self, lang: str) -> list[str]:
+        key = f"open_{self.s.reason_code}"
+        if key not in tpl.T:
+            key = "open_CUSTOMER_NOT_REACHABLE"
+        first = self._r(key, lang)
+        if self.s.greeting:
+            first = f"{self.s.greeting} {first}"
+        return [f"{first} {self._r('opt_out_hint', lang)}"]
+
+    # ------------------------------------------------------------ silence
+    def on_silence(self, state: str, reminders_sent: int, lang: str) -> TurnResult:
+        if state in (OPTED_OUT, CLOSED, RESOLVED, RTO_CONFIRMED, HUMAN_HANDOFF):
+            return TurnResult(state=state, decision="no follow-up needed in this state")
+        if reminders_sent == 0:
+            return TurnResult(replies=[self._r("reminder", lang)], state=WAITING, decision="no reply: sent the one reminder")
+        return TurnResult(state=HUMAN_HANDOFF, decision="no reply after reminder: handed to the NDR desk",
+                          handoff_reason="no_reply", outcome="no_reply")
+
+    # ------------------------------------------------------------ message
+    async def on_message(self, text: str, state: str, ctx: dict, lang: str) -> tuple[TurnResult, dict, str]:
+        """Returns (result, new_context, new_language). ctx is not mutated in place."""
+        ctx = {**ctx, "addr": dict(ctx.get("addr") or {}), "sched": dict(ctx.get("sched") or {})}
+        self._last_text = text
+        u = classify(text, today=self.today, conversation_language=lang, known_city=self.s.city)
+        if u.language != lang and (len(text.split()) >= 2 or u.language in ("hi", "ta")):
+            lang = u.language
+        llm_usage = None
+        if u.intent == "unclear" and self.llm is not None:
+            u, llm_usage = await self._ask_llm(u, text, state, ctx)
+        res = await self._decide(u, state, ctx, lang)
+        res.intent = res.intent or u.intent
+        res.nlu = u.to_dict()
+        res.llm_usage = llm_usage
+        return res, ctx, lang
+
+    async def _ask_llm(self, u: Understanding, text: str, state: str, ctx: dict) -> tuple[Understanding, dict | None]:
+        redacted = redact_for_llm(text, self.s.known_names, self.s.known_address_parts)
+        try:
+            r = await self.llm.classify(redacted, state=state, reason_code=self.s.reason_code,
+                                        last_agent_message=ctx.get("last_agent", ""))
+        except Exception:
+            log.exception("LLM classify failed")
+            return u, None
+        if r is None:
+            return u, None
+        usage = {"model": r.model, "input_tokens": r.input_tokens, "output_tokens": r.output_tokens}
+        if r.confidence < 0.6 or r.intent == "unclear":
+            return u, usage
+        # The LLM may only re-label the intent and add a day/slot; it never supplies an address
+        # (it never saw one) and safety intents keep their rule-based handlers.
+        u.intent, u.source, u.confidence = r.intent, "llm", r.confidence
+        if r.intent == "address":
+            u.intent = "unclear"  # address details must come from the customer's own text
+        if r.day_offset is not None and 0 <= r.day_offset <= 7:
+            from datetime import timedelta
+            d = self.today + timedelta(days=r.day_offset)
+            u.date, u.day_offset = d.isoformat(), r.day_offset
+        if r.slot in SLOTS:
+            u.slot = r.slot
+        elif r.slot == "night":
+            u.night_requested = True
+        return u, usage
+
+    # ------------------------------------------------------------ decision core
+    async def _decide(self, u: Understanding, state: str, ctx: dict, lang: str) -> TurnResult:
+        intent = u.intent
+
+        if state in SILENT_STATES:
+            return TurnResult(state=state, decision="customer opted out: message stored, nothing sent")
+
+        # 1. STOP always wins, in every state (legal requirement)
+        if intent == "opt_out":
+            out = await self.x.execute("opt_out", {})
+            res = TurnResult(replies=[self._r("opt_out_done", lang)], state=OPTED_OUT, outcome="opt_out",
+                             decision="STOP detected: opted out, confirmed once, no further messages")
+            res.actions.append({"type": "opt_out", "payload": {}, "ok": out.ok, "error": out.error_code})
+            return res
+
+        # 2. abuse: no argument, offer ops contact, no write-back
+        if intent == "abuse":
+            return TurnResult(replies=[self._r("abuse_close", lang)], state=CLOSED, outcome="close_politely",
+                              decision="abusive message: closed politely, no write-back")
+
+        if state == RTO_CONFIRMED:
+            if intent in ("yes", "no", "unclear", "off_topic"):
+                return TurnResult(replies=[self._r("thanks_close", lang)], state=state, decision="already returned")
+            return TurnResult(replies=[self._r("already_done", lang, summary=self._r("rto_done", lang))],
+                              state=state, decision="RTO already confirmed: no further changes")
+
+        if state == HUMAN_HANDOFF and ctx.get("handoff_locked"):
+            return TurnResult(state=state, decision="with the NDR desk: AI stays silent")
+
+        # 3. pending confirmation
+        if state == AWAITING_CONFIRMATION and ctx.get("pending"):
+            pending = ctx["pending"]
+            if intent == "yes":
+                return await self._execute_pending(ctx, lang)
+            if intent == "no":
+                ctx.pop("pending", None)
+                return TurnResult(replies=[self._r("what_to_change", lang)], state=WAITING,
+                                  decision="customer rejected the proposal")
+            if pending["type"] == "address_update" and intent in ("pincode", "address"):
+                return await self._address_flow(u, ctx, lang)
+            if pending["type"] == "reattempt" and intent == "reattempt":
+                return self._schedule_flow(u, ctx, lang)
+            if pending["type"] == "rto" and intent == "reattempt":
+                ctx.pop("pending", None)
+                return self._schedule_flow(u, ctx, lang)
+            # anything else falls through to general handling (and drops the stale proposal)
+            if intent not in ("off_topic", "unclear", "no_promise"):
+                ctx.pop("pending", None)
+
+        # 3b. the agent asked for a landmark: take the reply as the landmark (or none)
+        if (state == COLLECTING_ADDRESS and ctx.get("asked_landmark") and not ctx["addr"].get("landmark")
+                and ctx["addr"].get("line1") and intent in ("unclear", "address", "no", "yes")):
+            raw = (u.address.landmark or self._landmark_text(u)).strip()
+            if intent != "no" and raw:
+                ctx["addr"]["landmark"] = raw[:120]
+            u.address.landmark = None
+            return await self._address_flow(u, ctx, lang)
+
+        # 4. general intents
+        if intent == "no_promise":
+            return TurnResult(replies=[self._r("no_promise", lang)], state=WAITING if state != AWAITING_CONFIRMATION else state,
+                              outcome="no_promise", decision="asked for discount/refund: declined, offered re-attempt or return")
+        if intent == "off_topic":
+            return TurnResult(replies=[self._r("redirect", lang, question=self._question(state, ctx, lang))],
+                              state=state if state not in (NEW, CONTACTED) else WAITING, outcome="redirect",
+                              decision="off-topic: steered back to the delivery")
+        if intent == "human":
+            ctx["handoff_locked"] = True
+            return TurnResult(replies=[self._r("handoff_human", lang)], state=HUMAN_HANDOFF,
+                              handoff_reason="customer_asked_for_human", decision="customer asked for a person")
+        if intent == "refuse":
+            if not self._allowed("rto"):
+                return self._not_allowed(ctx, lang)
+            ctx["pending"] = {"type": "rto", "reason": "Customer confirmed refusal"}
+            return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
+                              decision="refusal: asked the customer to confirm the return")
+        if intent == "prepaid":
+            return self._prepaid_flow(ctx, lang)
+        if intent == "no_cash":
+            return TurnResult(replies=[self._r("offer_prepaid", lang)], state=WAITING,
+                              decision="cash not ready: offered online payment or another day")
+        if intent == "address" or (intent == "pincode" and state in (COLLECTING_ADDRESS, VALIDATING_PINCODE)):
+            return await self._address_flow(u, ctx, lang)
+        if intent == "reattempt" or (state == COLLECTING_SLOT and (u.date or u.slot or u.night_requested)):
+            return self._schedule_flow(u, ctx, lang)
+        if intent == "yes":
+            return self._affirmative(state, ctx, lang)
+        if intent == "no":
+            if self.s.reason_code == "CUSTOMER_REFUSED" and state in (WAITING, CONTACTED):
+                return await self._decide(Understanding(language=lang, intent="refuse"), state, ctx, lang)
+            return TurnResult(replies=[self._r("q_general", lang)], state=WAITING, decision="negative reply: listed options")
+
+        # 5. unclear
+        ctx["unclear"] = int(ctx.get("unclear", 0)) + 1
+        if ctx["unclear"] >= MAX_UNCLEAR:
+            ctx["handoff_locked"] = False
+            return TurnResult(replies=[self._r("handoff_human", lang)], state=HUMAN_HANDOFF,
+                              handoff_reason="not_understood", decision="could not understand 3 times: handed to the NDR desk")
+        return TurnResult(replies=[self._r("clarify", lang, question=self._question(state, ctx, lang))],
+                          state=state if state not in (NEW, CONTACTED, RESOLVED, CLOSED, HUMAN_HANDOFF) else WAITING,
+                          decision="message not understood: asked again")
+
+    def _landmark_text(self, u: Understanding) -> str:
+        text = getattr(self, "_last_text", "") or ""
+        text = re.sub(r"^(?:it'?s\s+|landmark\s*(?:is)?\s*[:\-]?\s*|near(?:\s+to)?\s+|opposite\s+)", "", text.strip(), flags=re.I)
+        text = re.sub(r"\s+(?:ke\s+paas|ke\s+pass|के\s+पास|அருகில்|அருகே)\s*$", "", text, flags=re.I)
+        if re.fullmatch(r"(?:no|none|nahi|nahin|koi nahi|no landmark|नहीं|இல்லை)\W*", text, re.I):
+            return ""
+        return text.strip(" .")
+
+    def _not_allowed(self, ctx: dict, lang: str) -> TurnResult:
+        ctx["handoff_locked"] = False
+        return TurnResult(replies=[self._r("action_not_allowed", lang)], state=HUMAN_HANDOFF,
+                          handoff_reason="action_not_allowed_for_brand", decision="action disabled for this brand")
+
+    def _affirmative(self, state: str, ctx: dict, lang: str) -> TurnResult:
+        if state == RESOLVED:
+            return TurnResult(replies=[self._r("thanks_close", lang)], state=RESOLVED, decision="customer acknowledged")
+        reason = self.s.reason_code
+        if reason == "ADDRESS_ISSUE" or state in (COLLECTING_ADDRESS, VALIDATING_PINCODE):
+            return TurnResult(replies=[self._r("ask_address", lang)], state=COLLECTING_ADDRESS,
+                              decision="affirmative: asked for the address")
+        if reason == "COD_NOT_READY":
+            return TurnResult(replies=[self._r("q_cod", lang)], state=WAITING, decision="affirmative: asked payment choice")
+        return TurnResult(replies=[self._r("ask_slot", lang)], state=COLLECTING_SLOT,
+                          decision="customer wants the delivery: asked for day and slot")
+
+    # ------------------------------------------------------------ flows
+    def _schedule_flow(self, u: Understanding, ctx: dict, lang: str) -> TurnResult:
+        if not self._allowed("reattempt"):
+            return self._not_allowed(ctx, lang)
+        sched = ctx["sched"]
+        if u.date:
+            sched["date"] = u.date
+        if u.slot:
+            sched["slot"] = u.slot
+        if u.night_requested and not u.slot:
+            sched.pop("slot", None)
+            return TurnResult(replies=[self._r("night_not_available", lang)], state=COLLECTING_SLOT,
+                              decision="night requested: offered evening")
+        d = date.fromisoformat(sched["date"]) if sched.get("date") else None
+        if d is not None:
+            err = "SUNDAY" if d.weekday() == 6 else validate_reattempt(d, sched.get("slot", "morning"), self.today)
+            if err in ("SUNDAY", "TOO_FAR", "PAST_DATE"):
+                sched.pop("date", None)
+                key = "date_sunday" if err == "SUNDAY" else "date_out_of_range"
+                return TurnResult(replies=[self._r(key, lang)], state=COLLECTING_SLOT,
+                                  decision=f"requested date rejected by scheduling rules ({err})")
+        if not d and not sched.get("slot"):
+            return TurnResult(replies=[self._r("ask_slot", lang)], state=COLLECTING_SLOT, decision="asked for day and slot")
+        if not d:
+            return TurnResult(replies=[self._r("ask_slot_day", lang, slot=tpl.slot_label(sched["slot"], lang))],
+                              state=COLLECTING_SLOT, decision="slot known, asked for the day")
+        if not sched.get("slot"):
+            return TurnResult(replies=[self._r("ask_slot_time", lang, date=tpl.date_label(d, self.today, lang))],
+                              state=COLLECTING_SLOT, decision="day known, asked for the slot")
+        ctx["pending"] = {"type": "reattempt", "date": d.isoformat(), "slot": sched["slot"],
+                          "note": "Customer requested another delivery attempt via chat"}
+        return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
+                          decision=f"re-attempt {d.isoformat()} {sched['slot']}: asked to confirm")
+
+    def _prepaid_flow(self, ctx: dict, lang: str) -> TurnResult:
+        if not self._allowed("prepaid"):
+            return self._not_allowed(ctx, lang)
+        if self.s.payment_mode.upper().startswith("PREPAID"):
+            return TurnResult(replies=[self._r("already_done", lang, summary=self._r("prepaid_done", lang, link=""))],
+                              state=RESOLVED, decision="already prepaid")
+        ctx["pending"] = {"type": "prepaid"}
+        return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
+                          decision="online payment requested: asked to confirm")
+
+    async def _address_flow(self, u: Understanding, ctx: dict, lang: str) -> TurnResult:
+        if not self._allowed("address_update"):
+            return self._not_allowed(ctx, lang)
+        addr = ctx["addr"]
+        if ctx.get("pending", {}).get("type") == "address_update":
+            addr.update({k: v for k, v in ctx["pending"].items() if k in ("line1", "landmark", "city", "pincode")})
+            ctx.pop("pending", None)
+        a = u.address
+        if a.line1:
+            addr["line1"] = a.line1
+        if a.landmark:
+            addr["landmark"] = a.landmark
+        if a.city:
+            addr["city"] = a.city
+        new_pin = a.pincode or u.bare_pincode
+        if new_pin:
+            addr.pop("pincode", None)
+            ctx["pincode_attempts"] = int(ctx.get("pincode_attempts", 0)) + 1
+            if not re.fullmatch(r"[1-9]\d{5}", new_pin):
+                ctx.setdefault("rejected_pincodes", []).append(new_pin)
+                return TurnResult(replies=[self._r("bad_pincode", lang, pincode=new_pin)], state=VALIDATING_PINCODE,
+                                  decision=f"pincode {new_pin} is not a valid 6-digit pincode: asked again")
+            check = await self.x.check_pincode(new_pin)
+            if check is None:
+                # serviceability unknown (TMS down): keep it; the TMS validates again on write
+                addr["pincode"] = new_pin
+            elif not check.get("valid", False):
+                ctx.setdefault("rejected_pincodes", []).append(new_pin)
+                return TurnResult(replies=[self._r("bad_pincode", lang, pincode=new_pin)], state=VALIDATING_PINCODE,
+                                  decision=f"TMS says pincode {new_pin} is invalid: asked again")
+            elif not check.get("serviceable", False):
+                ctx.setdefault("rejected_pincodes", []).append(new_pin)
+                if ctx["pincode_attempts"] >= 3:
+                    ctx["handoff_locked"] = False
+                    return TurnResult(replies=[self._r("handoff_human", lang)], state=HUMAN_HANDOFF,
+                                      handoff_reason="pincode_not_serviceable",
+                                      decision="no serviceable pincode after 3 tries: handed to the NDR desk")
+                return TurnResult(replies=[self._r("not_serviceable", lang, pincode=new_pin)], state=VALIDATING_PINCODE,
+                                  decision=f"pincode {new_pin} not serviceable: asked for another address")
+            else:
+                addr["pincode"] = new_pin
+        if not addr.get("line1") or not re.search(r"\d", addr["line1"]):
+            return TurnResult(replies=[self._r("ask_house" if addr.get("line1") or addr.get("pincode") else "ask_address", lang)],
+                              state=COLLECTING_ADDRESS, decision="address incomplete: asked for house number")
+        if not addr.get("pincode"):
+            return TurnResult(replies=[self._r("ask_pincode", lang)], state=VALIDATING_PINCODE,
+                              decision="address without pincode: asked for it")
+        if not addr.get("landmark") and not ctx.get("asked_landmark"):
+            ctx["asked_landmark"] = True
+            return TurnResult(replies=[self._r("ask_landmark", lang)], state=COLLECTING_ADDRESS,
+                              decision="asked for a landmark")
+        ctx["pending"] = {"type": "address_update", "line1": addr["line1"], "landmark": addr.get("landmark") or "",
+                          "city": addr.get("city") or self.s.city, "pincode": addr["pincode"]}
+        return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
+                          decision="address complete and pincode serviceable: asked to confirm")
+
+    async def _execute_pending(self, ctx: dict, lang: str) -> TurnResult:
+        pending = ctx.pop("pending")
+        t = pending["type"]
+        if not self._allowed(t):
+            return self._not_allowed(ctx, lang)
+        if t == "reattempt":  # re-check the window: the confirmation may have been sent yesterday
+            err = validate_reattempt(date.fromisoformat(pending["date"]), pending["slot"], self.today)
+            if err:
+                ctx["sched"] = {"slot": pending["slot"]}
+                return TurnResult(replies=[self._r("date_out_of_range", lang)], state=COLLECTING_SLOT,
+                                  decision=f"confirmed date no longer bookable ({err})")
+        payload = {k: v for k, v in pending.items() if k != "type"}
+        if t == "address_update":
+            payload = {"line1": pending["line1"], "landmark": pending.get("landmark") or "",
+                       "city": pending.get("city") or self.s.city, "pincode": pending["pincode"]}
+        out = await self.x.execute(t, payload)
+        res = TurnResult(state=PROCESSING)
+        res.actions.append({"type": t, "payload": payload, "ok": out.ok, "error": out.error_code})
+        if out.ok:
+            ctx.setdefault("done", []).append(t)
+            ctx["sched"], ctx["addr"] = {}, {}
+            if t == "reattempt":
+                d = date.fromisoformat(payload["date"])
+                cod = self._r("cod_reminder", lang) if not self.s.payment_mode.upper().startswith("PREPAID") else ""
+                res.replies = [self._r("reattempt_done", lang, date=tpl.date_label(d, self.today, lang),
+                                       slot=tpl.slot_label(payload["slot"], lang), cod=cod)]
+                res.state, res.outcome = RESOLVED, "reattempt"
+            elif t == "address_update":
+                res.replies, res.state, res.outcome = [self._r("address_done", lang)], RESOLVED, "address_update"
+            elif t == "prepaid":
+                url = (out.data or {}).get("payment_link")
+                link = self._r("payment_link", lang, url=url) if url else ""
+                res.replies, res.state, res.outcome = [self._r("prepaid_done", lang, link=link)], RESOLVED, "prepaid"
+                self.s.payment_mode = "PREPAID_PENDING"
+            elif t == "rto":
+                res.replies, res.state, res.outcome = [self._r("rto_done", lang)], RTO_CONFIRMED, "rto"
+            res.decision = f"customer confirmed: {t} written to the TMS"
+            return res
+        if out.error_code == "OPTED_OUT":
+            res.state, res.outcome, res.decision = OPTED_OUT, "opt_out", "TMS reports the customer opted out: stopped"
+            return res
+        if out.transient:
+            ctx["handoff_locked"] = False
+            res.replies = [self._r("tms_failed", lang)]
+            res.state, res.handoff_reason = HUMAN_HANDOFF, "tms_unavailable"
+            res.decision = f"TMS unavailable for {t} after retries: told the customer the truth, handed to the desk"
+            return res
+        # business rejection from the TMS
+        if t == "reattempt":
+            ctx["sched"] = {}
+            res.replies, res.state = [self._r("date_out_of_range", lang)], COLLECTING_SLOT
+        elif t == "address_update" and out.error_code in ("NOT_SERVICEABLE", "BAD_PINCODE"):
+            ctx["addr"] = {k: v for k, v in payload.items() if k != "pincode"}
+            key = "not_serviceable" if out.error_code == "NOT_SERVICEABLE" else "bad_pincode"
+            res.replies, res.state = [self._r(key, lang, pincode=payload["pincode"])], VALIDATING_PINCODE
+        else:
+            ctx["handoff_locked"] = False
+            res.replies, res.state, res.handoff_reason = [self._r("tms_failed", lang)], HUMAN_HANDOFF, "tms_rejected"
+        res.decision = f"TMS rejected {t}: {out.error_code}"
+        return res

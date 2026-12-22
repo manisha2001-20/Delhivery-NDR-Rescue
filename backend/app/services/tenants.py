@@ -1,0 +1,71 @@
+"""Tenants (one per TMS API key) and TMS client construction with persistent API logs."""
+from __future__ import annotations
+
+import logging
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.core.security import decrypt_secret, encrypt_secret, key_fingerprint
+from app.database.session import SessionLocal
+from app.integrations.tms.client import ApiCallLog, TmsClient
+from app.models.entities import ApiLog, Tenant
+
+log = logging.getLogger("tenants")
+
+# Tests and the offline eval swap in a FakeTms transport here.
+_transport_override: httpx.AsyncBaseTransport | None = None
+_client_kwargs: dict = {}
+
+
+def set_transport(transport: httpx.AsyncBaseTransport | None, **client_kwargs) -> None:
+    global _transport_override, _client_kwargs
+    _transport_override, _client_kwargs = transport, client_kwargs
+
+
+def get_or_create_tenant(db: Session, api_key: str, *, label: str = "", is_console: bool = False) -> Tenant:
+    fp = key_fingerprint(api_key)
+    tenant = db.scalar(select(Tenant).where(Tenant.key_fingerprint == fp))
+    if tenant is None:
+        tenant = Tenant(key_fingerprint=fp, api_key_enc=encrypt_secret(api_key), label=label or "eval",
+                        is_console=is_console)
+        db.add(tenant)
+        db.commit()
+    elif is_console and not tenant.is_console:
+        tenant.is_console = True
+        tenant.label = label or tenant.label
+        db.commit()
+    return tenant
+
+
+def console_tenant(db: Session) -> Tenant | None:
+    key = get_settings().tms_api_key
+    if not key:
+        return None
+    return get_or_create_tenant(db, key, label="console", is_console=True)
+
+
+def tenant_api_key(tenant: Tenant) -> str:
+    return decrypt_secret(tenant.api_key_enc)
+
+
+def _persist_log(entry: ApiCallLog, fingerprint: str) -> None:
+    db = SessionLocal()
+    try:
+        db.add(ApiLog(tenant_fingerprint=fingerprint, method=entry.method, path=entry.path[:300],
+                      status_code=entry.status_code, attempt=entry.attempt, duration_ms=entry.duration_ms,
+                      idempotency_key=entry.idempotency_key, replayed=entry.replayed,
+                      error=(entry.error or None) and entry.error[:300]))
+        db.commit()
+    except Exception:
+        log.exception("could not persist API log")
+        db.rollback()
+    finally:
+        db.close()
+
+
+def make_client(api_key: str) -> TmsClient:
+    fp = key_fingerprint(api_key)
+    return TmsClient(api_key, transport=_transport_override, on_log=lambda e: _persist_log(e, fp), **_client_kwargs)

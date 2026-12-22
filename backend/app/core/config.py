@@ -1,0 +1,70 @@
+"""Environment-driven settings. Nothing secret has a real default."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=(str(ROOT_DIR / ".env"), ".env"), env_file_encoding="utf-8", extra="ignore"
+    )
+
+    app_env: str = "development"
+    database_url: str = f"sqlite:///{(ROOT_DIR / 'backend' / 'ndr_rescue.db').as_posix()}"
+
+    # TMS sandbox
+    tms_base_url: str = "https://d2fx6o52qv8n2b.cloudfront.net"
+    tms_api_key: str = ""  # the console's own tenant; eval requests bring their own key
+    tms_rate_limit_per_minute: int = 30
+    tms_timeout_seconds: float = 15.0
+    tms_max_retries: int = 5
+
+    # LLM (optional: the agent falls back to its rule-based understanding)
+    llm_provider: str = "anthropic"  # anthropic | none
+    anthropic_api_key: str = ""
+    llm_model: str = "claude-opus-5-6"
+    llm_effort: str = "low"
+    llm_timeout_seconds: float = 20.0
+    # USD per million tokens, used for cost-per-rescue reporting
+    llm_input_usd_per_mtok: float = 4.0
+    llm_output_usd_per_mtok: float = 20.0
+    usd_to_inr: float = 85.0
+    # per-message channel cost (WhatsApp utility template, INR); 0 to ignore
+    channel_cost_inr_per_message: float = 0.0
+
+    # Security
+    secret_key: str = Field(default="dev-only-change-me")
+    ops_token: str = "demo-ops-token"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+
+    # Background jobs
+    enable_background_jobs: bool = True
+    sync_interval_seconds: int = 600
+    auto_contact_new_ndrs: bool = True
+    reminder_after_minutes: int = 120
+    handoff_after_reminder_minutes: int = 240
+    ops_contact: str = "Dellivery support on 1800-000-0000"
+    # "phone": a STOP silences every shipment of that phone number (production behaviour).
+    # Evaluator tenants always use "shipment": sandbox-created NDRs share one placeholder phone.
+    opt_out_scope: str = "phone"
+
+    data_dir: str = str(ROOT_DIR / "data" / "source")
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def llm_enabled(self) -> bool:
+        return self.llm_provider == "anthropic" and bool(self.anthropic_api_key)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

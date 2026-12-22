@@ -1,0 +1,565 @@
+"""Operations console API. Reads are open but PII-masked; every mutation needs X-Ops-Token."""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import date
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from app.agents import agent as A
+from app.agents.nlu_rules import classify
+from app.agents.safety import check_outgoing
+from app.agents.templates import LANGS
+from app.api.deps import has_ops_token
+from app.core.config import get_settings
+from app.core.pii import mask_address_line, mask_name, mask_phone, redact_text
+from app.core.security import require_ops_token
+from app.database.session import get_db
+from app.integrations.tms.client import TmsError
+from app.models.entities import (
+    Action, ApiLog, Brand, Conversation, EvalResult, EvalRun, Message, NdrEvent, Shipment, Tenant, TimelineEvent,
+    as_utc, utcnow,
+)
+from app.services import conversations as convs
+from app.services import jobs, metrics
+from app.services.actions import apply_tms_view
+from app.services.ingest import upsert_ndr
+from app.services.tenants import console_tenant, make_client, tenant_api_key
+
+router = APIRouter(prefix="/api", tags=["console"])
+_background: set = set()
+
+
+def iso(dt):
+    dt = as_utc(dt)
+    return dt.isoformat() if dt else None
+
+
+def _console(db: Session) -> Tenant:
+    t = console_tenant(db)
+    if t is None:
+        raise HTTPException(503, "TMS_API_KEY is not configured on the server")
+    return t
+
+
+def _shipment_or_404(db: Session, awb: str) -> Shipment:
+    s = db.scalar(select(Shipment).where(Shipment.awb == awb).order_by(desc(Shipment.id)))
+    if not s:
+        raise HTTPException(404, "Unknown AWB")
+    return s
+
+
+def _conv_or_404(db: Session, cid: str) -> Conversation:
+    c = db.get(Conversation, cid)
+    if not c:
+        raise HTTPException(404, "Unknown conversation")
+    return c
+
+
+def _ndr_for(db: Session, s: Shipment) -> NdrEvent | None:
+    return db.scalar(select(NdrEvent).where(NdrEvent.shipment_id == s.id).order_by(desc(NdrEvent.id)))
+
+
+def _customer_name(s: Shipment, ndr: NdrEvent | None) -> str:
+    return (ndr.customer_name if ndr and ndr.customer_name else (s.customer.name if s.customer else ""))
+
+
+def _message_text(m: Message, reveal: bool, names: list[str], parts: list[str]) -> str:
+    if reveal or m.direction == "outbound":
+        return m.text if reveal else redact_text(m.text, names, parts)
+    return redact_text(m.text, names, parts)
+
+
+# ------------------------------------------------------------------ health & config
+@router.get("/health")
+def health(db: Session = Depends(get_db)):
+    db.execute(select(1))
+    s = get_settings()
+    return {"status": "ok", "time": utcnow().isoformat(), "tms_configured": bool(s.tms_api_key),
+            "llm_enabled": s.llm_enabled, "sync": {k: v for k, v in jobs.sync_state.items()}}
+
+
+@router.get("/config")
+def public_config():
+    s = get_settings()
+    return {"llm_enabled": s.llm_enabled, "llm_model": s.llm_model if s.llm_enabled else None,
+            "tms_base_url": s.tms_base_url, "tms_configured": bool(s.tms_api_key),
+            "rate_limit_per_minute": s.tms_rate_limit_per_minute, "max_retries": s.tms_max_retries,
+            "reminder_after_minutes": s.reminder_after_minutes,
+            "handoff_after_reminder_minutes": s.handoff_after_reminder_minutes,
+            "auto_contact_new_ndrs": s.auto_contact_new_ndrs, "sync_interval_seconds": s.sync_interval_seconds,
+            "opt_out_scope": s.opt_out_scope, "ops_contact": s.ops_contact, "languages": list(LANGS),
+            "states": A.ALL_STATES, "supported_actions": sorted(A.SUPPORTED_ACTIONS)}
+
+
+@router.post("/auth/check")
+def auth_check(_: str = Depends(require_ops_token)):
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ metrics
+@router.get("/metrics/overview")
+def metrics_overview(source: str | None = None, db: Session = Depends(get_db)):
+    return metrics.overview(db, source)
+
+
+@router.get("/metrics/breakdowns")
+def metrics_breakdowns(source: str | None = None, db: Session = Depends(get_db)):
+    return metrics.breakdowns(db, source)
+
+
+# ------------------------------------------------------------------ shipments
+@router.get("/shipments")
+def list_shipments(search: str | None = None, reason: str | None = None, status: str | None = None,
+                   language: str | None = None, brand: str | None = None, state: str | None = None,
+                   source: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
+                   db: Session = Depends(get_db)):
+    rows = db.execute(
+        select(NdrEvent, Shipment).join(Shipment, Shipment.id == NdrEvent.shipment_id).order_by(desc(NdrEvent.attempted_at))
+    ).all()
+    latest: dict[int, Conversation] = {}
+    for c in db.scalars(select(Conversation).order_by(Conversation.created_at)).all():
+        if c.ndr_event_id:
+            latest[c.ndr_event_id] = c
+    brands = {b.id: b.name for b in db.scalars(select(Brand)).all()}
+    out = []
+    q = (search or "").strip().lower()
+    for ndr, s in rows:
+        conv = latest.get(ndr.id)
+        lang = conv.language if conv else (ndr.preferred_language or "unknown")
+        item = {
+            "awb": s.awb, "ndr_id": ndr.ndr_id, "brand": brands.get(s.brand_id, ""), "reason_code": ndr.reason_code,
+            "courier_remark": ndr.courier_remark, "attempt_no": ndr.attempt_no, "attempted_at": iso(ndr.attempted_at),
+            "customer": mask_name(_customer_name(s, ndr)), "city": (s.address or {}).get("city"),
+            "language": lang, "shipment_status": s.status, "payment_mode": s.payment_mode, "cod_amount": s.cod_amount,
+            "conversation_id": conv.id if conv else None, "state": conv.state if conv else "NOT_CONTACTED",
+            "mode": conv.mode if conv else None, "outcome": conv.outcome if conv else None,
+            "source": conv.source if conv else ndr.source, "opted_out": s.opted_out,
+            "updated_at": iso(max(filter(None, [as_utc(s.updated_at), as_utc(conv.updated_at) if conv else None]))),
+        }
+        if q and q not in s.awb.lower() and q not in ndr.ndr_id.lower():
+            continue
+        if reason and ndr.reason_code != reason:
+            continue
+        if status and s.status != status:
+            continue
+        if language and lang != language:
+            continue
+        if brand and item["brand"] != brand:
+            continue
+        if state and item["state"] != state:
+            continue
+        if source and item["source"] != source:
+            continue
+        out.append(item)
+    total = len(out)
+    start = (page - 1) * page_size
+    return {"total": total, "page": page, "page_size": page_size, "items": out[start:start + page_size]}
+
+
+def _timeline(db: Session, shipment: Shipment, reveal: bool) -> list[dict]:
+    evs = db.scalars(select(TimelineEvent).where(TimelineEvent.shipment_id == shipment.id).order_by(TimelineEvent.at,
+                                                                                                    TimelineEvent.id)).all()
+    return [{"id": e.id, "at": iso(e.at), "kind": e.kind, "conversation_id": e.conversation_id,
+             "customer_text": e.customer_text, "ai_decision": e.ai_decision, "api_action": e.api_action,
+             "api_result": e.api_result, "shipment_status": e.shipment_status, "human": e.human,
+             "detail": e.detail if reveal else None} for e in evs]
+
+
+@router.get("/shipments/{awb}")
+def shipment_detail(awb: str, db: Session = Depends(get_db), reveal: bool = Depends(has_ops_token)):
+    s = _shipment_or_404(db, awb)
+    ndrs = db.scalars(select(NdrEvent).where(NdrEvent.shipment_id == s.id).order_by(NdrEvent.id)).all()
+    conversations = db.scalars(select(Conversation).where(Conversation.shipment_id == s.id)
+                               .order_by(Conversation.created_at)).all()
+    actions = db.scalars(select(Action).where(Action.shipment_id == s.id).order_by(Action.id)).all()
+    ndr = ndrs[-1] if ndrs else None
+    addr = dict(s.address or {})
+    name = _customer_name(s, ndr)
+    return {
+        "awb": s.awb, "brand": s.brand.name if s.brand else None, "status": s.status, "payment_mode": s.payment_mode,
+        "cod_amount": s.cod_amount, "next_attempt": s.next_attempt, "opted_out": s.opted_out,
+        "payment_link": s.payment_link, "items": s.items, "last_synced_at": iso(s.last_synced_at),
+        "customer": {"name": name if reveal else mask_name(name),
+                     "phone": (s.customer.phone if reveal else mask_phone(s.customer.phone)) if s.customer else None},
+        "address": addr if reveal else {**addr, "line1": mask_address_line(addr.get("line1")),
+                                         "landmark": mask_address_line(addr.get("landmark"))},
+        "ndr_events": [{"ndr_id": n.ndr_id, "reason_code": n.reason_code, "courier_remark": n.courier_remark,
+                        "attempt_no": n.attempt_no, "attempted_at": iso(n.attempted_at), "tms_status": n.tms_status,
+                        "source": n.source} for n in ndrs],
+        "conversations": [{"id": c.id, "state": c.state, "mode": c.mode, "outcome": c.outcome, "language": c.language,
+                           "source": c.source, "created_at": iso(c.created_at)} for c in conversations],
+        "actions": [{"id": a.id, "type": a.type, "status": a.status, "attempts": a.attempts, "http_status": a.http_status,
+                     "actor": a.actor, "error": a.error, "idempotency_key": a.idempotency_key,
+                     "payload": a.payload if reveal else {k: ("***" if k in ("line1", "landmark") else v)
+                                                          for k, v in (a.payload or {}).items()},
+                     "created_at": iso(a.created_at), "completed_at": iso(a.completed_at)} for a in actions],
+        "timeline": _timeline(db, s, reveal),
+        "tms_timeline": s.tms_timeline or [],
+        "pii_revealed": reveal,
+    }
+
+
+@router.post("/shipments/{awb}/refresh")
+async def refresh_shipment(awb: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    s = _shipment_or_404(db, awb)
+    tenant = db.get(Tenant, s.tenant_id)
+    try:
+        async with make_client(tenant_api_key(tenant)) as client:
+            apply_tms_view(s, await client.get_shipment(awb))
+    except TmsError as exc:
+        raise HTTPException(502, f"TMS error: {exc.code}")
+    db.commit()
+    return {"status": s.status, "next_attempt": s.next_attempt, "opted_out": s.opted_out,
+            "tms_timeline": s.tms_timeline}
+
+
+@router.post("/shipments/{awb}/conversation")
+async def start_for_shipment(awb: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    tenant = _console(db)
+    try:
+        async with make_client(tenant_api_key(tenant)) as client:
+            conv, opener, created = await convs.start_conversation(db, tenant, client, awb, source="live")
+    except convs.NotFound as exc:
+        raise HTTPException(404, str(exc))
+    except TmsError as exc:
+        raise HTTPException(502, f"TMS error: {exc.code}")
+    return {"conversation_id": conv.id, "created": created, "messages": opener}
+
+
+# ------------------------------------------------------------------ conversations
+def _conv_summary(c: Conversation, s: Shipment, ndr: NdrEvent | None, brands: dict) -> dict:
+    last = c.messages[-1] if c.messages else None
+    return {"id": c.id, "awb": s.awb, "brand": brands.get(s.brand_id, ""), "reason_code": ndr.reason_code if ndr else None,
+            "customer": mask_name(_customer_name(s, ndr)), "state": c.state, "mode": c.mode, "outcome": c.outcome,
+            "language": c.language, "source": c.source, "handoff_reason": c.handoff_reason,
+            "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
+            "last_message": (redact_text(last.text, [_customer_name(s, ndr)]) if last else None),
+            "last_message_from": last.sender if last else None, "message_count": len(c.messages)}
+
+
+@router.get("/conversations")
+def list_conversations(state: str | None = None, mode: str | None = None, language: str | None = None,
+                       source: str | None = None, search: str | None = None, attention: bool = False,
+                       page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=200),
+                       db: Session = Depends(get_db)):
+    q = select(Conversation).order_by(desc(Conversation.updated_at))
+    if state:
+        q = q.where(Conversation.state == state)
+    if mode:
+        q = q.where(Conversation.mode == mode)
+    if language:
+        q = q.where(Conversation.language == language)
+    if source:
+        q = q.where(Conversation.source == source)
+    if attention:
+        q = q.where((Conversation.state == A.HUMAN_HANDOFF) | (Conversation.mode == "human"))
+    rows = db.scalars(q).all()
+    brands = {b.id: b.name for b in db.scalars(select(Brand)).all()}
+    items = []
+    needle = (search or "").strip().lower()
+    for c in rows:
+        s = db.get(Shipment, c.shipment_id)
+        if needle and needle not in s.awb.lower() and needle not in c.id:
+            continue
+        ndr = db.get(NdrEvent, c.ndr_event_id) if c.ndr_event_id else None
+        items.append((c, s, ndr))
+    total = len(items)
+    start = (page - 1) * page_size
+    return {"total": total, "page": page, "page_size": page_size,
+            "items": [_conv_summary(c, s, n, brands) for c, s, n in items[start:start + page_size]]}
+
+
+@router.get("/conversations/{cid}")
+def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = Depends(has_ops_token)):
+    c = _conv_or_404(db, cid)
+    s = db.get(Shipment, c.shipment_id)
+    ndr = db.get(NdrEvent, c.ndr_event_id) if c.ndr_event_id else None
+    name = _customer_name(s, ndr)
+    parts = [p.strip() for p in str((s.address or {}).get("line1", "")).split(",") if p.strip()]
+    ctx = dict(c.context or {})
+    pending = ctx.get("pending")
+    return {
+        "id": c.id, "state": c.state, "mode": c.mode, "outcome": c.outcome, "language": c.language, "source": c.source,
+        "handoff_reason": c.handoff_reason, "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at),
+        "resolved_at": iso(c.resolved_at),
+        "pending_action": ({k: ("***" if k in ("line1", "landmark") and not reveal else v) for k, v in pending.items()}
+                           if pending else None),
+        "shipment": {"awb": s.awb, "brand": s.brand.name if s.brand else None, "status": s.status,
+                     "payment_mode": s.payment_mode, "cod_amount": s.cod_amount, "next_attempt": s.next_attempt,
+                     "items": s.items, "city": (s.address or {}).get("city"), "opted_out": s.opted_out,
+                     "customer": name if reveal else mask_name(name),
+                     "reason_code": ndr.reason_code if ndr else None,
+                     "courier_remark": ndr.courier_remark if ndr else None,
+                     "attempted_at": iso(ndr.attempted_at) if ndr else None},
+        "messages": [{"id": m.id, "direction": m.direction, "sender": m.sender,
+                      "text": _message_text(m, reveal, [name], parts), "language": m.language, "intent": m.intent,
+                      "nlu": ({k: v for k, v in (m.nlu or {}).items() if k != "address"} if m.nlu else None),
+                      "created_at": iso(m.created_at)} for m in c.messages],
+        "timeline": [e for e in _timeline(db, s, reveal) if e["conversation_id"] in (None, c.id)],
+        "pii_revealed": reveal,
+    }
+
+
+class TextIn(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class OperatorIn(BaseModel):
+    operator: str = Field(default="desk", max_length=60)
+
+
+class ActionIn(BaseModel):
+    action: str
+    payload: dict = Field(default_factory=dict)
+    operator: str = Field(default="desk", max_length=60)
+
+
+@router.post("/conversations/{cid}/takeover")
+def takeover(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_db),
+             _: str = Depends(require_ops_token)):
+    c = convs.takeover(db, _conv_or_404(db, cid), (body or OperatorIn()).operator)
+    return {"id": c.id, "mode": c.mode, "state": c.state}
+
+
+@router.post("/conversations/{cid}/resume")
+def resume(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_db),
+           _: str = Depends(require_ops_token)):
+    c = _conv_or_404(db, cid)
+    if c.state == A.OPTED_OUT:
+        raise HTTPException(409, "Customer opted out; the AI cannot resume")
+    c = convs.resume_ai(db, c, (body or OperatorIn()).operator)
+    return {"id": c.id, "mode": c.mode, "state": c.state}
+
+
+@router.post("/conversations/{cid}/operator-message")
+def operator_message(cid: str, body: TextIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    try:
+        m = convs.operator_message(db, _conv_or_404(db, cid), body.text)
+    except convs.PolicyViolation as exc:
+        raise HTTPException(422, str(exc))
+    return {"id": m.id, "text": m.text}
+
+
+@router.post("/conversations/{cid}/actions")
+async def operator_action(cid: str, body: ActionIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    c = _conv_or_404(db, cid)
+    tenant = db.get(Tenant, c.tenant_id)
+    payload = dict(body.payload)
+    if body.action == "reattempt":
+        try:
+            d = date.fromisoformat(str(payload.get("date")))
+        except ValueError:
+            raise HTTPException(422, "date must be YYYY-MM-DD")
+        from app.agents.dates import validate_reattempt
+        err = validate_reattempt(d, str(payload.get("slot")))
+        if err:
+            raise HTTPException(422, f"Re-attempt not allowed: {err}")
+        payload = {"date": d.isoformat(), "slot": payload["slot"], "note": payload.get("note") or "Scheduled by NDR desk"}
+    elif body.action == "address_update":
+        payload = {k: str(payload.get(k, "")).strip() for k in ("line1", "landmark", "city", "pincode")}
+    elif body.action == "rto":
+        payload = {"reason": str(payload.get("reason") or "Customer confirmed refusal")[:200]}
+    elif body.action == "prepaid":
+        payload = {}
+    try:
+        async with make_client(tenant_api_key(tenant)) as client:
+            out = await convs.operator_action(db, c, client, body.action, payload, body.operator)
+    except convs.PolicyViolation as exc:
+        raise HTTPException(422, str(exc))
+    if not out.ok:
+        raise HTTPException(409 if not out.transient else 503, f"TMS did not accept the action: {out.error_code}")
+    return {"ok": True, "result": out.data}
+
+
+@router.post("/conversations/{cid}/simulate/customer")
+async def simulate_customer(cid: str, body: TextIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    """Demo/QA: type as the customer. Runs the exact production path (agent + real TMS)."""
+    c = _conv_or_404(db, cid)
+    tenant = db.get(Tenant, c.tenant_id)
+    async with make_client(tenant_api_key(tenant)) as client:
+        replies = await convs.handle_customer_messages(db, c, [body.text], client)
+    db.refresh(c)
+    return {"replies": replies, "state": c.state, "outcome": c.outcome}
+
+
+@router.post("/conversations/{cid}/simulate/silence")
+async def simulate_silence(cid: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    c = _conv_or_404(db, cid)
+    tenant = db.get(Tenant, c.tenant_id)
+    async with make_client(tenant_api_key(tenant)) as client:
+        replies = await convs.handle_customer_messages(db, c, [], client)
+    db.refresh(c)
+    return {"replies": replies, "state": c.state, "outcome": c.outcome}
+
+
+# ------------------------------------------------------------------ sandbox / sync / webhook
+class SandboxNdrIn(BaseModel):
+    reason_code: str
+    language: str | None = None
+    customer_name: str = Field(default="Demo Customer", max_length=80)
+
+
+@router.post("/sandbox/ndr")
+async def sandbox_ndr(body: SandboxNdrIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    tenant = _console(db)
+    try:
+        async with make_client(tenant_api_key(tenant)) as client:
+            raw = await client.create_sandbox_ndr(body.reason_code, body.language or "en", body.customer_name,
+                                                  idempotency_key=f"sandbox-{uuid.uuid4().hex}")
+            conv, opener, _ = await convs.start_conversation(db, tenant, client, raw["awb"], source="simulator",
+                                                             ndr_raw=raw)
+    except TmsError as exc:
+        raise HTTPException(502, f"TMS error: {exc.code}: {exc.message}")
+    return {"awb": raw["awb"], "conversation_id": conv.id, "messages": opener}
+
+
+@router.post("/sync")
+async def trigger_sync(background: BackgroundTasks, contact_new: bool = True, _: str = Depends(require_ops_token)):
+    if jobs.sync_state["running"]:
+        return {"started": False, "reason": "already running"}
+    background.add_task(jobs.sync_ndrs, contact_new=contact_new)
+    return {"started": True}
+
+
+@router.get("/sync/status")
+def sync_status():
+    return jobs.sync_state
+
+
+@router.post("/webhooks/tms")
+async def tms_webhook(payload: dict, db: Session = Depends(get_db), token: str | None = None):
+    """Receives ndr.created events. Polling remains the source of truth (events can be dropped)."""
+    s = get_settings()
+    if s.app_env == "production" and token != s.secret_key[:16]:
+        raise HTTPException(401, "bad webhook token")
+    raw = payload.get("data") or payload.get("ndr") or payload
+    if not isinstance(raw, dict) or "awb" not in raw:
+        raise HTTPException(422, "expected an NDR record")
+    tenant = _console(db)
+    shipment, ndr, created = upsert_ndr(db, tenant, raw, source="webhook")
+    if created and s.auto_contact_new_ndrs:
+        async with make_client(tenant_api_key(tenant)) as client:
+            await convs.start_conversation(db, tenant, client, raw["awb"], source="live", ndr_raw=raw)
+    return {"accepted": True, "new": created}
+
+
+# ------------------------------------------------------------------ brands
+class BrandIn(BaseModel):
+    tone: str = Field(pattern="^(friendly|formal)$")
+    supported_languages: list[str]
+    allowed_actions: list[str]
+    greeting: str = Field(default="", max_length=200)
+    signoff: str = Field(default="", max_length=200)
+
+
+def _brand_out(b: Brand) -> dict:
+    return {"id": b.id, "name": b.name, "tone": b.tone, "supported_languages": b.supported_languages,
+            "allowed_actions": b.allowed_actions, "greeting": b.greeting, "signoff": b.signoff,
+            "updated_at": iso(b.updated_at)}
+
+
+@router.get("/brands")
+def list_brands(db: Session = Depends(get_db)):
+    return [_brand_out(b) for b in db.scalars(select(Brand).order_by(Brand.name)).all()]
+
+
+@router.put("/brands/{brand_id}")
+def update_brand(brand_id: int, body: BrandIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    b = db.get(Brand, brand_id)
+    if not b:
+        raise HTTPException(404, "Unknown brand")
+    bad_langs = set(body.supported_languages) - set(LANGS)
+    bad_actions = set(body.allowed_actions) - A.SUPPORTED_ACTIONS
+    if bad_langs or bad_actions or not body.supported_languages:
+        raise HTTPException(422, f"Unsupported languages {sorted(bad_langs)} or actions {sorted(bad_actions)}")
+    for text in (body.greeting, body.signoff):
+        if check_outgoing(text):
+            raise HTTPException(422, "Brand text may not promise refunds, discounts or free delivery")
+    b.tone, b.supported_languages, b.allowed_actions = body.tone, body.supported_languages, body.allowed_actions
+    b.greeting, b.signoff = body.greeting.strip(), body.signoff.strip()
+    db.commit()
+    return _brand_out(b)
+
+
+# ------------------------------------------------------------------ logs
+@router.get("/logs")
+def api_logs(limit: int = Query(200, ge=1, le=1000), errors_only: bool = False, db: Session = Depends(get_db)):
+    q = select(ApiLog).order_by(desc(ApiLog.id)).limit(limit)
+    if errors_only:
+        q = q.where((ApiLog.status_code.is_(None)) | (ApiLog.status_code >= 400))
+    rows = db.scalars(q).all()
+    return [{"id": r.id, "at": iso(r.created_at), "tenant": r.tenant_fingerprint[:8], "method": r.method,
+             "path": r.path, "status": r.status_code, "attempt": r.attempt, "ms": r.duration_ms,
+             "idempotency_key": r.idempotency_key, "replayed": r.replayed, "error": r.error} for r in rows]
+
+
+# ------------------------------------------------------------------ agent playground
+@router.post("/agent/understand")
+def understand(body: TextIn):
+    """Shows what the local understanding layer extracts from a message (no actions, no LLM)."""
+    u = classify(body.text)
+    d = u.to_dict()
+    d["address"] = {k: v for k, v in d["address"].items()}
+    return d
+
+
+# ------------------------------------------------------------------ evaluation runs
+@router.get("/eval/runs")
+def eval_runs(db: Session = Depends(get_db)):
+    runs = db.scalars(select(EvalRun).order_by(desc(EvalRun.id)).limit(20)).all()
+    return [{"id": r.id, "mode": r.mode, "nlu": r.nlu, "status": r.status, "total": r.total, "passed": r.passed,
+             "started_at": iso(r.started_at), "finished_at": iso(r.finished_at),
+             "overall_accuracy": (r.summary or {}).get("overall_accuracy")} for r in runs]
+
+
+@router.get("/eval/runs/{run_id}")
+def eval_run(run_id: int, db: Session = Depends(get_db)):
+    r = db.get(EvalRun, run_id)
+    if not r:
+        raise HTTPException(404, "Unknown run")
+    results = db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)).all()
+    return {"id": r.id, "mode": r.mode, "nlu": r.nlu, "status": r.status, "summary": r.summary,
+            "started_at": iso(r.started_at), "finished_at": iso(r.finished_at),
+            "results": [{"id": x.sample_id, "language": x.language, "reason_code": x.reason_code, "gold": x.gold_action,
+                         "predicted": x.predicted_action, "passed": x.passed, "checks": x.checks} for x in results]}
+
+
+async def _run_eval(run_id: int, use_llm: bool) -> None:
+    from app.agents.llm import get_provider
+    from app.database.session import SessionLocal
+    from app.services.evaluation import run_offline
+
+    db = SessionLocal()
+    run = db.get(EvalRun, run_id)
+    try:
+        provider = get_provider() if use_llm else None
+        summary, results = await run_offline(provider=provider)
+        for x in results:
+            db.add(EvalResult(run_id=run_id, sample_id=x.sample_id, language=x.language, reason_code=x.reason_code,
+                              gold_action=x.gold_action, predicted_action=x.predicted_action, passed=x.passed,
+                              checks=x.checks, transcript=x.transcript))
+        run.summary, run.total, run.passed, run.status = summary, summary["total"], summary["passed"], "finished"
+    except Exception as exc:  # report, never fake
+        run.status, run.summary = "failed", {"error": str(exc)}
+    run.finished_at = utcnow()
+    db.commit()
+    db.close()
+
+
+@router.post("/eval/runs")
+async def start_eval_run(use_llm: bool = False, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+    from app.agents.llm import get_provider
+    if use_llm and get_provider() is None:
+        raise HTTPException(422, "LLM is not configured (ANTHROPIC_API_KEY)")
+    run = EvalRun(mode="offline", nlu="rules+llm" if use_llm else "rules", status="running")
+    db.add(run)
+    db.commit()
+    task = asyncio.create_task(_run_eval(run.id, use_llm))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return {"id": run.id, "status": run.status}

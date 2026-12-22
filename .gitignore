@@ -1,0 +1,21 @@
+# secrets
+.env
+.env.*
+!.env.example
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.db
+*.db-shm
+*.db-wal
+# node
+node_modules/
+dist/
+.vercel/
+# local artefacts
+*.log
+delivery_pack.zip
+eval_reports/*.json
+!eval_reports/.gitkeep

@@ -1,0 +1,75 @@
+"""FastAPI entry point."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy import select
+
+from app.api import routes_eval, routes_ops
+from app.core.config import get_settings
+from app.core.pii import configure_logging
+from app.database.session import SessionLocal, init_db
+from app.models.entities import Brand
+from app.services import jobs
+from app.services.tenants import console_tenant
+
+configure_logging()
+log = logging.getLogger("app")
+
+
+def seed_brands() -> None:
+    """Brand rows come from the provided NDR dataset, so Brand Settings works before the first sync."""
+    path = Path(get_settings().data_dir) / "ndr_events.jsonl"
+    db = SessionLocal()
+    try:
+        if db.scalar(select(Brand.id).limit(1)) is not None or not path.exists():
+            return
+        names = sorted({json.loads(line)["brand"] for line in path.read_text(encoding="utf-8").splitlines() if line})
+        db.add_all(Brand(name=n) for n in names)
+        db.commit()
+    finally:
+        db.close()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    seed_brands()
+    db = SessionLocal()
+    try:
+        console_tenant(db)
+    finally:
+        db.close()
+    stop = asyncio.Event()
+    task = None
+    if get_settings().enable_background_jobs:
+        task = asyncio.create_task(jobs.scheduler(stop))
+    yield
+    stop.set()
+    if task:
+        await asyncio.wait([task], timeout=5)
+
+
+app = FastAPI(title="Dellivery NDR Rescue", version="1.0.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origin_list, allow_credentials=False,
+                   allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Ops-Token"])
+app.include_router(routes_eval.router)
+app.include_router(routes_ops.router)
+
+
+@app.exception_handler(Exception)
+async def unhandled(request: Request, exc: Exception):
+    log.exception("unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal error"})
+
+
+@app.get("/")
+def root():
+    return {"service": "Dellivery NDR Rescue API", "docs": "/docs", "health": "/api/health"}
