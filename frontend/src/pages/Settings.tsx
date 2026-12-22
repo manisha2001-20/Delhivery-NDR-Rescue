@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle2, KeyRound, PackagePlus, RefreshCw } from 'lucide-react'
+import { CheckCircle2, CircleAlert, CircleMinus, KeyRound, PackagePlus, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, opsToken } from '@/lib/api'
-import type { AppConfig } from '@/types'
+import type { AppConfig, HealthCheck } from '@/types'
 import { Button, Card, ErrorBox, Input, PageHeader, Select, Spinner } from '@/components/ui'
 import { dateTime, LANG_LABEL, REASON_LABEL } from '@/lib/format'
 
@@ -16,6 +16,7 @@ export default function SettingsPage() {
   const [token, setToken] = useState(opsToken.get())
   const [hasToken, setHasToken] = useState(!!opsToken.get())
   const cfg = useQuery({ queryKey: ['config'], queryFn: () => api.get<AppConfig>('/api/config') })
+  const health = useQuery({ queryKey: ['health-full'], queryFn: () => api.get<HealthCheck>('/api/health'), refetchInterval: 15_000 })
   const sync = useQuery({ queryKey: ['sync'], queryFn: () => api.get<SyncStatus>('/api/sync/status'), refetchInterval: (q) => (q.state.data?.running ? 2000 : 15000) })
   const [reason, setReason] = useState('CUSTOMER_NOT_REACHABLE')
   const [lang, setLang] = useState('hi')
@@ -85,12 +86,45 @@ export default function SettingsPage() {
               <dt className="text-ink-3">Reminder / hand-off</dt><dd>{c.reminder_after_minutes} min / +{c.handoff_after_reminder_minutes} min</dd>
               <dt className="text-ink-3">Auto-contact new NDRs</dt><dd>{c.auto_contact_new_ndrs ? `Yes, every ${Math.round(c.sync_interval_seconds / 60)} min` : 'No'}</dd>
               <dt className="text-ink-3">Opt-out scope</dt><dd>{c.opt_out_scope}</dd>
-              <dt className="text-ink-3">Voice call (bonus)</dt><dd>{c.voice_provider === 'simulated' ? 'Simulated: call requests recorded, no telephony vendor' : 'Off (VOICE_PROVIDER=none)'}</dd>
+              <dt className="text-ink-3">Voice call (bonus)</dt><dd>{c.voice_provider === 'simulated' ? 'Simulated: call requests recorded, nothing dialled' : c.voice_provider === 'twilio' ? 'Twilio (real calls)' : 'Off (VOICE_PROVIDER=none)'}</dd>
+              <dt className="text-ink-3">WhatsApp</dt><dd>{c.whatsapp_configured ? 'Cloud API configured' : 'Not connected: web chat and simulator only'}</dd>
               <dt className="text-ink-3">Escalation contact</dt><dd>{c.ops_contact}</dd>
             </dl>
           )}
         </Card>
+        <Card title="System health" subtitle="Live from /api/health: database, integrations and request latency" className="lg:col-span-2">
+          {health.isError ? <ErrorBox error={health.error} /> : !health.data ? <Spinner /> : <HealthGrid h={health.data} />}
+        </Card>
       </div>
     </>
+  )
+}
+
+function HealthGrid({ h }: { h: HealthCheck }) {
+  const k = h.checks
+  const rows: { name: string; state: 'ok' | 'off' | 'bad'; text: string }[] = [
+    { name: 'Database', state: k.database.ok ? 'ok' : 'bad', text: k.database.ok ? `${k.database.dialect} · migration ${k.database.revision ?? '—'} · ${k.database.latency_ms} ms` : `unreachable (${k.database.error})` },
+    { name: 'TMS sandbox', state: k.tms.configured ? 'ok' : 'bad', text: k.tms.configured ? `${k.tms.rate_limit_per_minute} req/min limiter` : 'TMS_API_KEY missing' },
+    { name: 'Claude fallback', state: !k.llm.enabled ? 'off' : k.llm.circuit === 'open' ? 'bad' : 'ok', text: !k.llm.enabled ? 'off: rules-only understanding' : `${k.llm.model} · circuit ${k.llm.circuit}` },
+    { name: 'WhatsApp', state: k.whatsapp.configured ? 'ok' : 'off', text: k.whatsapp.configured ? `configured · ${k.whatsapp.allowlist_size} allowlisted numbers` : 'not connected' },
+    { name: 'Voice', state: k.voice.provider === 'none' ? 'off' : 'ok', text: k.voice.provider === 'simulated' ? 'simulated (nothing dialled)' : k.voice.provider === 'twilio' ? 'Twilio' : 'off' },
+    { name: 'Background jobs', state: !k.jobs.enabled ? 'off' : k.jobs.last_error ? 'bad' : 'ok', text: !k.jobs.enabled ? 'disabled' : k.jobs.last_error ? `last sync failed: ${k.jobs.last_error}` : k.jobs.last_finished ? `last sync ${dateTime(k.jobs.last_finished)}` : 'waiting for first sync' },
+  ]
+  const icon = { ok: <CheckCircle2 className="size-4 text-good" aria-label="healthy" />, off: <CircleMinus className="size-4 text-ink-3" aria-label="off" />, bad: <CircleAlert className="size-4 text-critical" aria-label="problem" /> }
+  const r = h.requests
+  return (
+    <div className="grid gap-x-6 px-4 py-3 text-sm md:grid-cols-2">
+      <ul className="space-y-2">
+        {rows.map((x) => (
+          <li key={x.name} className="flex items-start gap-2">{icon[x.state]}<span className="w-32 shrink-0 font-medium">{x.name}</span><span className="text-ink-2">{x.text}</span></li>
+        ))}
+      </ul>
+      <dl className="mt-3 grid grid-cols-[150px_1fr] gap-y-1.5 md:mt-0">
+        <dt className="text-ink-3">Status</dt><dd className={h.status === 'ok' ? 'font-medium text-[#006c10]' : 'font-medium text-critical'}>{h.status} · v{h.version}</dd>
+        <dt className="text-ink-3">Uptime</dt><dd>{Math.floor(r.uptime_s / 3600)} h {Math.floor((r.uptime_s % 3600) / 60)} min</dd>
+        <dt className="text-ink-3">Requests served</dt><dd>{r.requests.toLocaleString('en-IN')} · {r.errors_5xx} server errors</dd>
+        <dt className="text-ink-3">Latency (last 1,000)</dt><dd>p50 {r.p50_ms ?? '—'} ms · p95 {r.p95_ms ?? '—'} ms</dd>
+      </dl>
+    </div>
   )
 }

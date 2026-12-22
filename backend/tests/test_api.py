@@ -167,3 +167,94 @@ def test_eval_reply_carries_structured_decision(api, fake):
     assert d["action_status"] == "executed" and d["next_state"] == "RESOLVED"
     masked = api.get(f"/api/conversations/{cid}").json()["messages"]
     assert any(m.get("decision") for m in masked)
+
+
+def test_health_reports_database_integrations_and_request_ids(api):
+    r = api.get("/api/health", headers={"X-Request-ID": "demo-123"})
+    assert r.status_code == 200 and r.headers["X-Request-ID"] == "demo-123"
+    body = r.json()
+    assert body["checks"]["database"]["ok"] is True
+    assert set(body["checks"]) >= {"database", "tms", "llm", "whatsapp", "voice", "jobs"}
+    assert body["checks"]["llm"]["circuit"] in ("open", "closed")
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert api.get("/api/health/live").json() == {"status": "ok"}
+    assert len(api.get("/api/config").headers["X-Request-ID"]) == 16  # generated when absent
+
+
+def test_health_is_503_when_the_database_is_down(api, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    def boom(self, *a, **k):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(Session, "execute", boom)
+    r = api.get("/api/health")
+    assert r.status_code == 503 and r.json()["status"] == "degraded"
+    assert api.get("/api/health/live").status_code == 200
+
+
+def test_json_logs_mask_pii_and_carry_the_request_id():
+    import json
+    import logging
+
+    from app.core.observability import JsonFormatter, request_id
+    from app.core.pii import PIIFilter
+    tok = request_id.set("rid-1")
+    rec = logging.LogRecord("x", logging.INFO, "f", 1, "customer 9876543210 at 411021", None, None)
+    PIIFilter().filter(rec)
+    out = json.loads(JsonFormatter().format(rec))
+    request_id.reset(tok)
+    assert out["request_id"] == "rid-1" and "9876543210" not in out["msg"] and "411021" not in out["msg"]
+
+
+def _seed_three(fake):
+    from tests.test_conversation_flows import Chat
+    a = Chat(fake, "CUSTOMER_NOT_REACHABLE", "hi"); a.say("kal shaam ko bhej do"); a.say("haan")
+    b = Chat(fake, "CUSTOMER_REFUSED", "en"); b.say("I never ordered this, cancel it"); b.say("yes")
+    c = Chat(fake, "ADDRESS_ISSUE", "ta"); c.say(), c.say()  # silent -> reminder -> desk
+    return a, b, c
+
+
+def test_metrics_filters_groups_funnel_and_resolution_time(api, fake):
+    a, b, c = _seed_three(fake)
+    full = api.get("/api/metrics/breakdowns").json()
+    assert full["status_groups"] == {"resolved": 2, "escalated": 1}
+    assert [s["step"] for s in full["funnel"]] == ["Contacted", "Replied", "Decided", "Rescued"]
+    assert full["funnel"][3]["value"] == 1 and full["funnel"][2]["value"] == 2
+    assert sum(x["value"] for x in full["resolution_time"]) == 2
+    assert full["escalation_reasons"] == {"no_reply": 1}
+    lang = a.conv.language  # "kal shaam ko" is detected as Hinglish
+    one = api.get("/api/metrics/overview", params={"language": lang}).json()
+    assert one["conversations"] == 1 and one["rescued"] == 1 and one["status_groups"] == {"resolved": 1}
+    brand = full["filters"]["brands"][0]
+    by_brand = api.get("/api/metrics/overview", params={"brand": brand}).json()["conversations"]
+    assert by_brand <= 3
+    assert full["by_language"][lang]["rescue_rate"] == 100.0
+
+
+def test_conversation_list_filters_and_paging_in_sql(api, fake):
+    _seed_three(fake)
+    g = lambda **p: api.get("/api/conversations", params=p).json()
+    assert g(group="escalated")["total"] == 1 and g(group="resolved")["total"] == 2 and g(group="pending")["total"] == 0
+    assert g(reason="CUSTOMER_REFUSED")["items"][0]["outcome"] == "rto"
+    assert g(channel="whatsapp")["total"] == 0 and g(channel="web")["total"] == 3
+    page = g(page_size=2, page=2)
+    assert page["total"] == 3 and len(page["items"]) == 1
+    awb = g()["items"][0]["awb"]
+    assert g(search=awb.lower()[-6:])["items"][0]["awb"] == awb
+    assert api.get("/api/conversations", params={"group": "bogus"}).status_code == 422
+
+
+def test_csv_reports_have_no_customer_identity(api, fake):
+    a, b, c = _seed_three(fake)
+    r = api.get("/api/reports/conversations.csv")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    body = r.text
+    assert body.splitlines()[0].startswith("conversation_id,awb,brand,reason")
+    assert len(body.strip().splitlines()) == 4
+    for chat in (a, b, c):
+        cust = chat.ndr["customer"]
+        assert cust["phone"] not in body and cust["name"] not in body
+        assert chat.ndr["address"]["line1"] not in body
+    langs = api.get("/api/reports/languages.csv").text
+    assert langs.splitlines()[0] == "language,total,rescued,rto,pending,rescue_rate,median_minutes"
+    assert api.get("/api/reports/nope.csv").status_code == 404

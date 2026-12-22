@@ -100,11 +100,16 @@ def protect_logger(name: str) -> None:
             h.addFilter(PIIFilter())
 
 
-def configure_logging(level: int = logging.INFO) -> None:
+def configure_logging(level: int = logging.INFO, fmt: str = "text") -> None:
+    """fmt="json" writes one JSON object per line (production); every handler masks PII."""
     root = logging.getLogger()
     if not any(isinstance(f, PIIFilter) for h in root.handlers for f in h.filters):
         handler = logging.StreamHandler()
-        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        if fmt == "json":
+            from app.core.observability import JsonFormatter
+            handler.setFormatter(JsonFormatter())
+        else:
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
         handler.addFilter(PIIFilter())
         root.handlers = [handler]
     root.setLevel(level)

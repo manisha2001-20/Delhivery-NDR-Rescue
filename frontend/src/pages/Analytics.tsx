@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { FlaskConical, Info } from 'lucide-react'
+import { Download, FlaskConical, Info } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, opsToken } from '@/lib/api'
+import { api, apiUrl, opsToken } from '@/lib/api'
 import type { AppConfig, EvalRunSummary, EvalSummary } from '@/types'
 import { Button, Card, Empty, ErrorBox, Kpi, PageHeader, Select, Spinner } from '@/components/ui'
 import { BarList, ChartCard, RateBars } from '@/components/charts'
@@ -43,6 +43,9 @@ export default function Analytics() {
               <Select value={sel ?? ''} onChange={(e) => setSel(Number(e.target.value))} aria-label="Evaluation run">
                 {runs.data.map((r) => <option key={r.id} value={r.id}>Run #{r.id} · {r.nlu} · {r.status}{r.overall_accuracy != null ? ` · ${r.overall_accuracy}%` : ''}</option>)}
               </Select>
+            )}
+            {sel != null && run.data?.status === 'finished' && (
+              <a href={apiUrl(`/api/eval/runs/${sel}/results.csv`)} download className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium hover:bg-canvas"><Download className="size-4" aria-hidden />Results CSV</a>
             )}
             <Button variant="primary" onClick={() => start.mutate(false)} loading={start.isPending} disabled={!opsToken.get()}><FlaskConical className="size-3.5" />Run evaluation</Button>
             {cfg.data?.llm_enabled && <Button onClick={() => start.mutate(true)} disabled={!opsToken.get()}>Run with LLM assist</Button>}

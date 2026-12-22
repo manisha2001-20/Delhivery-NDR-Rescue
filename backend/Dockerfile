@@ -12,4 +12,6 @@ RUN useradd --create-home app && chown -R app /srv
 USER app
 WORKDIR /srv/backend
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers"]
+ENV LOG_FORMAT=json
+# uvicorn's access log is off: it records query strings. The app logs path, status and latency per request.
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --no-access-log"]

@@ -14,13 +14,14 @@ from sqlalchemy import select
 
 from app.api import routes_eval, routes_ops, routes_voice, routes_whatsapp
 from app.core.config import get_settings
+from app.core.observability import RequestContext
 from app.core.pii import configure_logging, protect_logger
 from app.database.session import SessionLocal, init_db
 from app.models.entities import Brand
 from app.services import jobs
 from app.services.tenants import console_tenant
 
-configure_logging()
+configure_logging(fmt=get_settings().log_format)
 log = logging.getLogger("app")
 
 
@@ -63,8 +64,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Dellivery NDR Rescue", version="1.0.0", lifespan=lifespan)
+app.add_middleware(RequestContext)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origin_list, allow_credentials=False,
-                   allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Ops-Token"])
+                   allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Ops-Token", "X-Request-ID"],
+                   expose_headers=["X-Request-ID"])
 app.include_router(routes_eval.router)
 app.include_router(routes_ops.router)
 app.include_router(routes_whatsapp.router)

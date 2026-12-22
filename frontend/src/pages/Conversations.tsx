@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Bot, BrainCircuit, CheckCheck, Clock, Hand, Lock, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
+import { AlertCircle, AlertTriangle, ArrowLeft, Bot, BrainCircuit, Check, CheckCheck, Clock, Hand, Lock, MessageCircle, PhoneCall, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, opsToken } from '@/lib/api'
-import type { ChatMessage, ConversationDetail, ConversationSummary, Paged } from '@/types'
+import type { ChatMessage, ConversationDetail, ConversationSummary, Paged, VoiceCallRow } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, ModeBadge, OutcomeBadge, Pill, Select, Spinner, StateBadge } from '@/components/ui'
 import { Timeline } from '@/components/Timeline'
 import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL, timeAgo } from '@/lib/format'
@@ -14,13 +14,21 @@ export default function Conversations() {
   const [params, setParams] = useSearchParams()
   const nav = useNavigate()
   const [search, setSearch] = useState('')
-  const attention = params.get('attention') === '1'
+  const group = params.get('group') || (params.get('attention') === '1' ? 'escalated' : '')
   const state = params.get('state') || ''
+  const channel = params.get('channel') || ''
   const list = useQuery({
-    queryKey: ['conversations', attention, state, search],
-    queryFn: () => api.get<Paged<ConversationSummary>>('/api/conversations', { attention: attention || undefined, state, search, page_size: 100 }),
+    queryKey: ['conversations', group, state, channel, search],
+    queryFn: () => api.get<Paged<ConversationSummary>>('/api/conversations', { group, state, channel, search, page_size: 100 }),
     refetchInterval: 10_000,
   })
+  const setParam = (k: string, v: string) => {
+    const p = new URLSearchParams(params)
+    p.delete('attention')
+    if (v) p.set(k, v)
+    else p.delete(k)
+    setParams(p)
+  }
 
   return (
     <div className="grid h-[calc(100dvh-6.5rem)] min-h-[520px] gap-4 lg:grid-cols-[320px_minmax(0,1fr)] md:h-[calc(100dvh-7rem)]">
@@ -34,11 +42,19 @@ export default function Conversations() {
             <Search className="absolute top-2.5 left-3 size-4 text-ink-3" />
             <Input className="pl-9" placeholder="AWB" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search by AWB" />
           </div>
-          <div className="flex gap-2">
-            <Button size="sm" variant={attention ? 'primary' : 'secondary'} onClick={() => { const p = new URLSearchParams(params); if (attention) p.delete('attention'); else p.set('attention', '1'); setParams(p) }}>
-              <Hand className="size-3.5" />Needs desk
-            </Button>
-            <Select className="h-8 flex-1 text-xs" value={state} onChange={(e) => { const p = new URLSearchParams(params); if (e.target.value) p.set('state', e.target.value); else p.delete('state'); setParams(p) }} aria-label="State">
+          <div className="grid grid-cols-4 rounded-lg bg-canvas p-0.5 text-xs" role="tablist" aria-label="Status">
+            {[['', 'All'], ['pending', 'Pending'], ['escalated', 'Escalated'], ['resolved', 'Resolved']].map(([k, l]) => (
+              <button key={k} role="tab" aria-selected={group === k} onClick={() => setParam('group', k)}
+                className={cn('rounded-md px-1 py-1.5 font-medium', group === k ? 'bg-white text-ink shadow-sm' : 'text-ink-2 hover:text-ink')}>{l}</button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <Select className="h-8 w-full text-xs" value={channel} onChange={(e) => setParam('channel', e.target.value)} aria-label="Channel">
+              <option value="">Any channel</option>
+              <option value="web">Web chat</option>
+              <option value="whatsapp">WhatsApp</option>
+            </Select>
+            <Select className="h-8 w-full text-xs" value={state} onChange={(e) => setParam('state', e.target.value)} aria-label="State">
               <option value="">Any state</option>
               {['WAITING_FOR_CUSTOMER', 'COLLECTING_SLOT', 'COLLECTING_ADDRESS', 'VALIDATING_PINCODE', 'AWAITING_CONFIRMATION', 'RESOLVED', 'RTO_CONFIRMED', 'HUMAN_HANDOFF', 'OPTED_OUT', 'CLOSED'].map((s) => <option key={s} value={s}>{label({}, s)}</option>)}
             </Select>
@@ -59,7 +75,12 @@ export default function Conversations() {
                     </div>
                     <div className="truncate text-xs text-ink-3">{c.awb} · {c.brand} · {label(LANG_LABEL, c.language)}</div>
                     <div className="mt-1 truncate text-xs text-ink-2">{c.last_message_from === 'customer' ? '' : c.last_message_from === 'human' ? 'Desk: ' : 'AI: '}{c.last_message}</div>
-                    <div className="mt-1.5 flex flex-wrap gap-1"><StateBadge state={c.state} />{c.mode === 'human' && <ModeBadge mode="human" />}</div>
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      <StateBadge state={c.state} />
+                      {c.mode === 'human' && <ModeBadge mode="human" />}
+                      {c.channel === 'whatsapp' && <Pill className="border-[#25d366]/40 bg-[#25d366]/10 text-[#0b6b35]"><MessageCircle className="size-3" />WhatsApp</Pill>}
+                    </div>
+                    {c.status_group === 'escalated' && <div className="mt-1 flex items-center gap-1 text-[11px] text-[#7a5200]"><AlertTriangle className="size-3" aria-hidden />{c.handoff_reason ? label({}, c.handoff_reason) : 'Desk takeover'}</div>}
                   </button>
                 </li>
               ))}
@@ -112,13 +133,14 @@ function Thread({ id }: { id: string }) {
             <div className="flex items-center gap-2">
               <span className="font-semibold">{c.shipment.customer}</span>
               {!c.pii_revealed && <Pill className="border-line bg-canvas text-ink-3"><Lock className="size-3" />masked</Pill>}
+              {c.channel === 'whatsapp' && <Pill className="border-[#25d366]/40 bg-[#25d366]/10 text-[#0b6b35]"><MessageCircle className="size-3" />WhatsApp</Pill>}
             </div>
             <div className="text-xs text-ink-3"><Link className="hover:underline" to={`/shipments/${c.shipment.awb}`}>{c.shipment.awb}</Link> · {c.shipment.brand} · {label(REASON_LABEL, c.shipment.reason_code)}</div>
           </div>
           </div>
           <div className="flex items-center gap-2">
             <StateBadge state={c.state} />
-            <ModeBadge mode={c.mode} />
+            {c.state !== 'HUMAN_HANDOFF' && <ModeBadge mode={c.mode} />}
             {human ? (
               <Button size="sm" onClick={() => resume.mutate()} loading={resume.isPending} disabled={!canAct || silenced}><Bot className="size-3.5" />Hand back to AI</Button>
             ) : (
@@ -126,6 +148,12 @@ function Thread({ id }: { id: string }) {
             )}
           </div>
         </header>
+        {c.status_group === 'escalated' && (
+          <div className="flex items-start gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-xs text-[#7a5200]" role="status">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span><span className="font-semibold">Escalated to the NDR desk:</span> {c.handoff_reason ? label({}, c.handoff_reason) : 'taken over by the desk'}. {human ? 'The AI is paused until you hand it back.' : 'Take over to reply and act.'}</span>
+          </div>
+        )}
         <div className="chat-bg min-h-0 flex-1 overflow-y-auto px-4 py-4 scroll-thin">
           <div className="mx-auto max-w-2xl space-y-2">
             {c.messages.map((msg) => <Bubble key={msg.id} m={msg} />)}
@@ -179,7 +207,7 @@ function Bubble({ m }: { m: ChatMessage }) {
         <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] text-ink-3">
           {!out && m.intent && <span className="rounded bg-canvas px-1 font-mono">{m.intent}</span>}
           {dateTime(m.created_at)}
-          {out && <CheckCheck className="size-3 text-[#53bdeb]" aria-label="sent" />}
+          {out && <Ticks status={m.delivery_status} error={m.delivery_error} />}
         </div>
         {!out && m.decision && <Decision d={m.decision} />}
       </div>
@@ -214,9 +242,11 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
         <dt className="text-ink-3">Reminders</dt><dd>{c.reminders_sent}</dd>
         {c.handoff_reason && <><dt className="text-ink-3">Last hand-off</dt><dd>{label({}, c.handoff_reason)}</dd></>}
         {c.pending_action && <><dt className="text-ink-3">Awaiting yes</dt><dd>{describePending(c.pending_action)}</dd></>}
+        <dt className="text-ink-3">Channel</dt><dd>{c.channel === 'whatsapp' ? 'WhatsApp Business' : 'Web chat / simulator'}</dd>
         <dt className="text-ink-3">Source</dt><dd>{c.source}</dd>
         <dt className="text-ink-3">Started</dt><dd>{dateTime(c.created_at)}</dd>
       </dl>
+      {!!c.voice_calls?.length && <VoiceCalls calls={c.voice_calls} />}
       {canAct && c.mode === 'human' && !s.opted_out && (
         <form className="space-y-2 rounded-lg border border-line p-3" onSubmit={(e) => { e.preventDefault(); act.mutate() }}>
           <div className="text-xs font-semibold">Desk action (validated, idempotent)</div>
@@ -281,4 +311,44 @@ function describePending(p: Record<string, string>) {
     case 'rto': return 'Return to origin'
     default: return label({}, p.type)
   }
+}
+
+/** WhatsApp-style delivery ticks, from real delivery receipts only. Web chat shows a single "stored" tick. */
+function Ticks({ status, error }: { status?: string | null; error?: string | null }) {
+  if (!status) return <Check className="size-3" aria-label="stored" />
+  const map: Record<string, { el: ReactNode; text: string }> = {
+    queued: { el: <Clock className="size-3" />, text: 'queued for WhatsApp' },
+    accepted: { el: <Check className="size-3" />, text: 'accepted by WhatsApp' },
+    sent: { el: <Check className="size-3" />, text: 'sent' },
+    delivered: { el: <CheckCheck className="size-3" />, text: 'delivered' },
+    read: { el: <CheckCheck className="size-3 text-[#53bdeb]" />, text: 'read' },
+    failed: { el: <AlertCircle className="size-3 text-critical" />, text: 'failed' },
+    not_sent: { el: <AlertCircle className="size-3 text-[#b07800]" />, text: 'not sent' },
+  }
+  const t = map[status] || map.sent
+  return <span className="inline-flex" title={error ? `${t.text}: ${error}` : t.text} aria-label={error ? `${t.text}: ${error}` : t.text}>{t.el}</span>
+}
+
+function VoiceCalls({ calls }: { calls: VoiceCallRow[] }) {
+  return (
+    <section className="rounded-lg border border-line p-3">
+      <h4 className="mb-2 flex items-center gap-1.5 text-xs font-semibold"><PhoneCall className="size-3.5" aria-hidden />Voice calls</h4>
+      <ul className="space-y-2 text-xs">
+        {calls.map((v) => (
+          <li key={v.id} className="rounded-md bg-canvas p-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">Attempt {v.attempt} · {v.provider === 'simulated' ? 'Simulated' : v.provider}</span>
+              <Pill className={cn(v.status === 'simulated' ? 'border-line bg-white text-ink-2' : v.status === 'completed' ? 'border-good/30 bg-good/10 text-[#006c10]' : v.status === 'blocked' || v.status === 'failed' ? 'border-warning/40 bg-warning/10 text-[#7a5200]' : 'border-brand-100 bg-brand-50 text-brand-700')}>
+                {v.status === 'simulated' ? 'not placed (simulation)' : label({}, v.status)}
+              </Pill>
+            </div>
+            {v.error && <div className="mt-1 text-ink-2">{v.error}</div>}
+            {v.digits && <div className="mt-1 text-ink-2">Customer pressed {v.digits}</div>}
+            <details className="mt-1 text-ink-3"><summary className="cursor-pointer">Script ({label(LANG_LABEL, v.language)})</summary><p className="mt-1 text-ink-2">{v.script}</p></details>
+            <div className="mt-1 text-ink-3">{dateTime(v.created_at)}</div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }

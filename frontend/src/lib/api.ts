@@ -39,6 +39,15 @@ async function request<T>(method: string, path: string, body?: unknown, params?:
   return data as T
 }
 
+/** Absolute URL with query params, for downloads (CSV reports). */
+export function apiUrl(path: string, params?: Record<string, unknown>) {
+  const url = new URL(BASE + path)
+  Object.entries(params || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v))
+  })
+  return url.toString()
+}
+
 export const api = {
   base: BASE,
   get: <T>(path: string, params?: Record<string, unknown>) => request<T>('GET', path, undefined, params),

@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    log_format: str = "text"  # text | json (one JSON object per line)
     database_url: str = f"sqlite:///{(ROOT_DIR / 'backend' / 'ndr_rescue.db').as_posix()}"
 
     # TMS sandbox

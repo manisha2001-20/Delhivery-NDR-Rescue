@@ -8,6 +8,7 @@ import { cn } from '@/lib/format'
 
 const S1 = 'var(--color-series-1)'
 const S2 = 'var(--color-series-2)'
+const S3 = 'var(--color-series-3)'
 const INK2 = '#555b66'
 const GRID = '#eef0f3'
 
@@ -103,13 +104,15 @@ export function RateBars({ data, height = 220 }: { data: { name: string; value: 
   )
 }
 
-/** Two series over time on one axis (counts). Legend + crosshair tooltip. */
-export function TrendChart({ data }: { data: { day: string; contacted: number; rescued: number }[] }) {
+/** Up to three series over time on one axis (counts). Legend + crosshair tooltip. */
+export function TrendChart({ data }: { data: { day: string; contacted: number; rescued: number; rto?: number }[] }) {
+  const hasRto = data.some((d) => d.rto !== undefined)
   return (
     <div>
       <div className="flex gap-4 px-3 pb-1 text-xs text-ink-2">
         <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S1 }} />Contacted</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S2 }} />Rescued</span>
+        {hasRto && <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S3 }} />RTO</span>}
       </div>
       <ResponsiveContainer width="100%" height={220}>
         <LineChart data={data} margin={{ left: 0, right: 16, top: 8, bottom: 0 }}>
@@ -119,8 +122,36 @@ export function TrendChart({ data }: { data: { day: string; contacted: number; r
           <Tooltip cursor={{ stroke: '#c7ccd4', strokeWidth: 1 }} content={<TooltipBox />} />
           <Line isAnimationActive={false} type="monotone" dataKey="contacted" name="Contacted" stroke={S1} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S1 }} activeDot={{ r: 5 }} />
           <Line isAnimationActive={false} type="monotone" dataKey="rescued" name="Rescued" stroke={S2} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S2 }} activeDot={{ r: 5 }} />
+          {hasRto && <Line isAnimationActive={false} type="monotone" dataKey="rto" name="RTO" stroke={S3} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S3 }} activeDot={{ r: 5 }} />}
         </LineChart>
       </ResponsiveContainer>
     </div>
+  )
+}
+
+/** Conversion funnel: one hue, each step labelled with its count and its share of the first step. */
+export function Funnel({ data }: { data: { step: string; value: number }[] }) {
+  const top = data[0]?.value || 0
+  return (
+    <ol className="space-y-2.5 px-3 py-1">
+      {data.map((d, i) => {
+        const pct = top ? Math.round((100 * d.value) / top) : 0
+        const prev = i > 0 && data[i - 1].value ? Math.round((100 * d.value) / data[i - 1].value) : null
+        return (
+          <li key={d.step}>
+            <div className="mb-1 flex items-baseline justify-between text-xs">
+              <span className="font-medium text-ink">{d.step}</span>
+              <span className="text-ink-2 tabular-nums">
+                <span className="font-semibold text-ink">{d.value.toLocaleString('en-IN')}</span>
+                {i > 0 && <> · {pct}% of contacted{prev !== null && ` · ${prev}% of previous`}</>}
+              </span>
+            </div>
+            <div className="h-2.5 rounded-full bg-canvas" role="img" aria-label={`${d.step}: ${d.value}`}>
+              <div className="h-2.5 rounded-full" style={{ width: `${Math.max(pct, d.value ? 2 : 0)}%`, background: S1 }} />
+            </div>
+          </li>
+        )
+      })}
+    </ol>
   )
 }

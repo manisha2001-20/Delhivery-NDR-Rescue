@@ -5,9 +5,9 @@ import asyncio
 import uuid
 from datetime import date
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
 from app.agents import agent as A
@@ -22,7 +22,7 @@ from app.database.session import get_db
 from app.integrations.tms.client import TmsError
 from app.models.entities import (
     Action, ApiLog, Brand, Conversation, EvalResult, EvalRun, Message, NdrEvent, Shipment, Tenant, TimelineEvent,
-    as_utc, utcnow,
+    VoiceCall, as_utc, utcnow,
 )
 from app.services import conversations as convs
 from app.services import jobs, metrics
@@ -75,12 +75,53 @@ def _message_text(m: Message, reveal: bool, names: list[str], parts: list[str]) 
 
 
 # ------------------------------------------------------------------ health & config
+@router.get("/health/live")
+def live():
+    """Liveness: the process answers. No dependencies, so a database blip never restarts the app."""
+    return {"status": "ok"}
+
+
 @router.get("/health")
-def health(db: Session = Depends(get_db)):
-    db.execute(select(1))
+def health(response: Response, db: Session = Depends(get_db)):
+    """Readiness: database reachable and migrated, plus the state of every integration.
+    503 when the database is down, so the platform stops routing traffic here."""
+    import time as _t
+
+    from app.agents.llm import BREAKER
+    from app.core.observability import STATS
     s = get_settings()
-    return {"status": "ok", "time": utcnow().isoformat(), "tms_configured": bool(s.tms_api_key),
-            "llm_enabled": s.llm_enabled, "sync": {k: v for k, v in jobs.sync_state.items()}}
+    t0 = _t.perf_counter()
+    try:
+        db.execute(select(1))
+        try:
+            revision = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
+        except Exception:
+            db.rollback()
+            revision = None
+        database = {"ok": True, "dialect": db.get_bind().dialect.name, "revision": revision,
+                    "latency_ms": round((_t.perf_counter() - t0) * 1000, 1)}
+    except Exception as exc:
+        database = {"ok": False, "error": type(exc).__name__}
+    status = "ok" if database["ok"] else "degraded"
+    if status != "ok":
+        response.status_code = 503
+    return {
+        "status": status, "time": utcnow().isoformat(), "version": "1.1.0",
+        "tms_configured": bool(s.tms_api_key), "llm_enabled": s.llm_enabled,
+        "checks": {
+            "database": database,
+            "tms": {"configured": bool(s.tms_api_key), "base_url": s.tms_base_url,
+                    "rate_limit_per_minute": s.tms_rate_limit_per_minute},
+            "llm": {"enabled": s.llm_enabled, "model": s.llm_model if s.llm_enabled else None,
+                    "circuit": BREAKER.status()},
+            "whatsapp": {"configured": s.whatsapp_enabled, "allowlist_size": len(s.whatsapp_allowlist)},
+            "voice": {"provider": s.voice_provider,
+                      "live": s.voice_provider == "twilio" and bool(s.twilio_account_sid)},
+            "jobs": {"enabled": s.enable_background_jobs, **{k: v for k, v in jobs.sync_state.items()}},
+        },
+        "requests": STATS.snapshot(),
+        "sync": {k: v for k, v in jobs.sync_state.items()},
+    }
 
 
 @router.get("/config")
@@ -93,7 +134,7 @@ def public_config():
             "handoff_after_reminder_minutes": s.handoff_after_reminder_minutes,
             "auto_contact_new_ndrs": s.auto_contact_new_ndrs, "sync_interval_seconds": s.sync_interval_seconds,
             "opt_out_scope": s.opt_out_scope, "ops_contact": s.ops_contact, "languages": list(LANGS),
-            "voice_provider": s.voice_provider,
+            "voice_provider": s.voice_provider, "whatsapp_configured": s.whatsapp_enabled,
             "states": A.ALL_STATES, "supported_actions": sorted(A.SUPPORTED_ACTIONS)}
 
 
@@ -103,14 +144,75 @@ def auth_check(_: str = Depends(require_ops_token)):
 
 
 # ------------------------------------------------------------------ metrics
+def metric_filters(source: str | None = None, brand: str | None = None, language: str | None = None,
+                   channel: str | None = None, days: int | None = Query(None, ge=1, le=365)) -> "metrics.Filters":
+    return metrics.Filters(source=source or None, brand=brand or None, language=language or None,
+                           channel=channel or None, days=days)
+
+
 @router.get("/metrics/overview")
-def metrics_overview(source: str | None = None, db: Session = Depends(get_db)):
-    return metrics.overview(db, source)
+def metrics_overview(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
+    return metrics.overview(db, f)
 
 
 @router.get("/metrics/breakdowns")
-def metrics_breakdowns(source: str | None = None, db: Session = Depends(get_db)):
-    return metrics.breakdowns(db, source)
+def metrics_breakdowns(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
+    return metrics.breakdowns(db, f)
+
+
+# ------------------------------------------------------------------ exportable reports (CSV, no PII)
+def _csv(name: str, header: list[str], rows) -> Response:
+    import csv
+    import io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(header)
+    w.writerows(rows)
+    return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@router.get("/reports/conversations.csv")
+def report_conversations(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
+    """One row per conversation. AWB, brand, reason and outcomes only: no names, phones or addresses."""
+    convs = metrics._conversations(db, f)
+    ships = {s.id: s for s in db.scalars(select(Shipment).where(Shipment.id.in_({c.shipment_id for c in convs})))} \
+        if convs else {}
+    ndrs = {n.id: n for n in db.scalars(select(NdrEvent).where(NdrEvent.id.in_({c.ndr_event_id for c in convs})))} \
+        if convs else {}
+    rows = []
+    for c in sorted(convs, key=lambda c: c.created_at):
+        sh, n = ships.get(c.shipment_id), ndrs.get(c.ndr_event_id)
+        m = metrics._minutes(c)
+        rows.append([c.id, sh.awb if sh else "", sh.brand.name if sh and sh.brand else "", n.reason_code if n else "",
+                     c.language, c.channel, c.source, c.state, metrics.status_group(c), c.outcome or "",
+                     c.handoff_reason or "", as_utc(c.created_at).isoformat(),
+                     as_utc(c.resolved_at).isoformat() if c.resolved_at else "", round(m, 1) if m is not None else ""])
+    return _csv("ndr_conversations.csv", ["conversation_id", "awb", "brand", "reason", "language", "channel", "source",
+                                          "state", "status_group", "outcome", "escalation_reason", "started_at",
+                                          "resolved_at", "minutes_to_resolve"], rows)
+
+
+@router.get("/reports/{dimension}.csv")
+def report_breakdown(dimension: str, f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
+    key = {"brands": "by_brand", "languages": "by_language", "reasons": "by_reason"}.get(dimension)
+    if key is None:
+        raise HTTPException(404, "unknown report")
+    data = metrics.breakdowns(db, f)[key]
+    cols = ["total", "rescued", "rto", "pending", "rescue_rate", "median_minutes"]
+    return _csv(f"ndr_by_{dimension}.csv", [dimension[:-1]] + cols,
+                [[k] + [v.get(c, 0) if v.get(c) is not None else "" for c in cols] for k, v in sorted(data.items())])
+
+
+@router.get("/eval/runs/{run_id}/results.csv")
+def eval_results_csv(run_id: int, db: Session = Depends(get_db)):
+    if not db.get(EvalRun, run_id):
+        raise HTTPException(404, "unknown run")
+    rows = [[r.sample_id, r.language, r.reason_code, r.gold_action, r.predicted_action, r.passed,
+             ";".join(k for k, v in (r.checks or {}).items() if not v)]
+            for r in db.scalars(select(EvalResult).where(EvalResult.run_id == run_id).order_by(EvalResult.id))]
+    return _csv(f"eval_run_{run_id}.csv", ["sample_id", "language", "reason", "gold_action", "predicted_action",
+                                            "passed", "failed_checks"], rows)
 
 
 # ------------------------------------------------------------------ shipments
@@ -237,8 +339,8 @@ def _conv_summary(c: Conversation, s: Shipment, ndr: NdrEvent | None, brands: di
     last = c.messages[-1] if c.messages else None
     return {"id": c.id, "awb": s.awb, "brand": brands.get(s.brand_id, ""), "reason_code": ndr.reason_code if ndr else None,
             "customer": mask_name(_customer_name(s, ndr)), "state": c.state, "mode": c.mode, "outcome": c.outcome,
-            "language": c.language, "source": c.source, "handoff_reason": c.handoff_reason,
-            "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
+            "language": c.language, "source": c.source, "channel": c.channel, "handoff_reason": c.handoff_reason,
+            "status_group": metrics.status_group(c), "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
             "last_message": (redact_text(last.text, [_customer_name(s, ndr)]) if last else None),
             "last_message_from": last.sender if last else None, "message_count": len(c.messages)}
 
@@ -246,33 +348,39 @@ def _conv_summary(c: Conversation, s: Shipment, ndr: NdrEvent | None, brands: di
 @router.get("/conversations")
 def list_conversations(state: str | None = None, mode: str | None = None, language: str | None = None,
                        source: str | None = None, search: str | None = None, attention: bool = False,
+                       brand: str | None = None, reason: str | None = None, channel: str | None = None,
+                       group: str | None = Query(None, pattern="^(pending|resolved|escalated)$"),
                        page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=200),
                        db: Session = Depends(get_db)):
-    q = select(Conversation).order_by(desc(Conversation.updated_at))
-    if state:
-        q = q.where(Conversation.state == state)
-    if mode:
-        q = q.where(Conversation.mode == mode)
-    if language:
-        q = q.where(Conversation.language == language)
-    if source:
-        q = q.where(Conversation.source == source)
-    if attention:
-        q = q.where((Conversation.state == A.HUMAN_HANDOFF) | (Conversation.mode == "human"))
-    rows = db.scalars(q).all()
+    """Filtering, search and paging run in SQL; only the requested page is loaded."""
+    from sqlalchemy import func, or_
+    escalated = (Conversation.state == A.HUMAN_HANDOFF) | (Conversation.mode == "human")
+    q = select(Conversation, Shipment).join(Shipment, Shipment.id == Conversation.shipment_id)
+    for col, val in ((Conversation.state, state), (Conversation.mode, mode), (Conversation.language, language),
+                     (Conversation.source, source), (Conversation.channel, channel)):
+        if val:
+            q = q.where(col == val)
+    if attention or group == "escalated":
+        q = q.where(escalated)
+    elif group == "pending":
+        q = q.where(~escalated, Conversation.state.in_(list(convs.ACTIVE_STATES) + [A.NEW]))
+    elif group == "resolved":
+        q = q.where(~escalated, Conversation.state.not_in(list(convs.ACTIVE_STATES) + [A.NEW]))
+    if brand:
+        q = q.join(Brand, Brand.id == Shipment.brand_id).where(Brand.name == brand)
+    if reason:
+        q = q.join(NdrEvent, NdrEvent.id == Conversation.ndr_event_id).where(NdrEvent.reason_code == reason)
+    needle = (search or "").strip()
+    if needle:
+        q = q.where(or_(func.lower(Shipment.awb).contains(needle.lower()), Conversation.id == needle))
+    total = db.scalar(select(func.count()).select_from(q.subquery()))
+    rows = db.execute(q.order_by(desc(Conversation.updated_at), desc(Conversation.id))
+                      .offset((page - 1) * page_size).limit(page_size)).all()
     brands = {b.id: b.name for b in db.scalars(select(Brand)).all()}
-    items = []
-    needle = (search or "").strip().lower()
-    for c in rows:
-        s = db.get(Shipment, c.shipment_id)
-        if needle and needle not in s.awb.lower() and needle not in c.id:
-            continue
-        ndr = db.get(NdrEvent, c.ndr_event_id) if c.ndr_event_id else None
-        items.append((c, s, ndr))
-    total = len(items)
-    start = (page - 1) * page_size
+    ndr_ids = {c.ndr_event_id for c, _ in rows if c.ndr_event_id}
+    ndrs = {n.id: n for n in db.scalars(select(NdrEvent).where(NdrEvent.id.in_(ndr_ids)))} if ndr_ids else {}
     return {"total": total, "page": page, "page_size": page_size,
-            "items": [_conv_summary(c, s, n, brands) for c, s, n in items[start:start + page_size]]}
+            "items": [_conv_summary(c, s, ndrs.get(c.ndr_event_id), brands) for c, s in rows]}
 
 
 def _masked_decision(d: dict | None, reveal: bool) -> dict | None:
@@ -293,7 +401,7 @@ def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = 
     pending = ctx.get("pending")
     return {
         "id": c.id, "state": c.state, "mode": c.mode, "outcome": c.outcome, "language": c.language, "source": c.source,
-        "handoff_reason": c.handoff_reason, "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at),
+        "channel": c.channel, "status_group": metrics.status_group(c), "handoff_reason": c.handoff_reason, "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at),
         "resolved_at": iso(c.resolved_at),
         "pending_action": ({k: ("***" if k in ("line1", "landmark") and not reveal else v) for k, v in pending.items()}
                            if pending else None),
@@ -308,7 +416,13 @@ def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = 
                       "text": _message_text(m, reveal, [name], parts), "language": m.language, "intent": m.intent,
                       "nlu": ({k: v for k, v in (m.nlu or {}).items() if k not in ("address", "decision")} if m.nlu else None),
                       "decision": _masked_decision((m.nlu or {}).get("decision"), reveal),
+                      "delivery_status": m.delivery_status, "delivery_error": m.delivery_error,
                       "created_at": iso(m.created_at)} for m in c.messages],
+        "voice_calls": [{"id": v.id, "provider": v.provider, "attempt": v.attempt, "status": v.status,
+                         "language": v.language, "script": v.script, "error": v.error, "digits": v.digits,
+                         "created_at": iso(v.created_at)}
+                        for v in db.scalars(select(VoiceCall).where(VoiceCall.conversation_id == c.id)
+                                            .order_by(VoiceCall.id))],
         "timeline": [e for e in _timeline(db, s, reveal) if e["conversation_id"] in (None, c.id)],
         "pii_revealed": reveal,
     }
@@ -468,12 +582,13 @@ class BrandIn(BaseModel):
     allowed_actions: list[str]
     greeting: str = Field(default="", max_length=200)
     signoff: str = Field(default="", max_length=200)
+    voice_calls_enabled: bool = True
 
 
 def _brand_out(b: Brand) -> dict:
     return {"id": b.id, "name": b.name, "tone": b.tone, "supported_languages": b.supported_languages,
             "allowed_actions": b.allowed_actions, "greeting": b.greeting, "signoff": b.signoff,
-            "updated_at": iso(b.updated_at)}
+            "voice_calls_enabled": b.voice_calls_enabled, "updated_at": iso(b.updated_at)}
 
 
 @router.get("/brands")
@@ -495,6 +610,7 @@ def update_brand(brand_id: int, body: BrandIn, db: Session = Depends(get_db), _:
             raise HTTPException(422, "Brand text may not promise refunds, discounts or free delivery")
     b.tone, b.supported_languages, b.allowed_actions = body.tone, body.supported_languages, body.allowed_actions
     b.greeting, b.signoff = body.greeting.strip(), body.signoff.strip()
+    b.voice_calls_enabled = body.voice_calls_enabled
     db.commit()
     return _brand_out(b)
 

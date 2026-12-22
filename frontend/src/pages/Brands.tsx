@@ -45,7 +45,7 @@ function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
   const [f, setF] = useState(brand)
   const canEdit = !!opsToken.get()
   const save = useMutation({
-    mutationFn: () => api.put<Brand>(`/api/brands/${brand.id}`, { tone: f.tone, supported_languages: f.supported_languages, allowed_actions: f.allowed_actions, greeting: f.greeting, signoff: f.signoff }),
+    mutationFn: () => api.put<Brand>(`/api/brands/${brand.id}`, { tone: f.tone, supported_languages: f.supported_languages, allowed_actions: f.allowed_actions, greeting: f.greeting, signoff: f.signoff, voice_calls_enabled: f.voice_calls_enabled ?? true }),
     onSuccess: () => { toast.success(`${brand.name} saved`); qc.invalidateQueries({ queryKey: ['brands'] }) },
     onError: (e) => toast.error(e.message),
   })
@@ -87,6 +87,15 @@ function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
               </label>
             ))}
           </div>
+        </fieldset>
+        <fieldset>
+          <legend className="mb-1.5 font-medium">Voice calls</legend>
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-line px-3 py-2">
+            <input type="checkbox" className="mt-0.5" checked={f.voice_calls_enabled ?? true} onChange={(e) => setF({ ...f, voice_calls_enabled: e.target.checked })} />
+            <span>Call customers who stay silent after the reminder
+              <span className="block text-xs text-ink-3">Only between 09:00 and 20:00 IST, at most twice per NDR, never after STOP or "don't call". Whether a real call is placed depends on the server's voice provider.</span>
+            </span>
+          </label>
         </fieldset>
         <div className="grid gap-3 md:grid-cols-2">
           <label className="block">

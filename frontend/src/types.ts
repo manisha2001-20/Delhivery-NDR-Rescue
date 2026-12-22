@@ -15,14 +15,25 @@ export type Overview = {
   rto_cost_avoided_inr: [number, number]
   ai_cost_inr: number
   ai_cost_inr_per_rescue: number | null
+  llm_handled_messages: number
+  status_groups: Partial<Record<StatusGroup, number>>
 }
 
+export type StatusGroup = 'pending' | 'escalated' | 'resolved'
+
 export type Breakdowns = {
+  funnel: { step: string; value: number }[]
+  status_groups: Partial<Record<StatusGroup, number>>
+  resolution_time: { bucket: string; value: number }[]
+  escalation_reasons: Record<string, number>
+  delivery_status: Record<string, number>
+  voice_calls: Record<string, number>
+  filters: { brands: string[]; languages: string[] }
   reasons_all_ndrs: Record<string, number>
   by_language: Record<string, Record<string, number>>
   by_reason: Record<string, Record<string, number>>
   by_brand: Record<string, Record<string, number>>
-  daily: { day: string; contacted?: number; rescued?: number; rto?: number }[]
+  daily: { day: string; contacted?: number; rescued?: number; rto?: number; escalated?: number }[]
   outcomes: Record<string, number>
   states: Record<string, number>
   actions: Record<string, number>
@@ -87,6 +98,8 @@ export type ChatMessage = {
     reason: string
     customer_reply: string | null
   } | null
+  delivery_status?: string | null
+  delivery_error?: string | null
   created_at: string
 }
 
@@ -97,6 +110,8 @@ export type ConversationDetail = {
   outcome: string | null
   language: string
   source: string
+  channel?: string
+  status_group?: StatusGroup
   handoff_reason: string | null
   reminders_sent: number
   created_at: string
@@ -118,6 +133,7 @@ export type ConversationDetail = {
     attempted_at: string
   }
   messages: ChatMessage[]
+  voice_calls?: VoiceCallRow[]
   timeline: TimelineItem[]
   pii_revealed: boolean
 }
@@ -133,6 +149,8 @@ export type ConversationSummary = {
   outcome: string | null
   language: string
   source: string
+  channel?: string
+  status_group?: StatusGroup
   handoff_reason: string | null
   reminders_sent: number
   created_at: string
@@ -150,6 +168,7 @@ export type Brand = {
   allowed_actions: string[]
   greeting: string
   signoff: string
+  voice_calls_enabled: boolean
   updated_at: string
 }
 
@@ -184,6 +203,7 @@ export type AppConfig = {
   states: string[]
   supported_actions: string[]
   voice_provider?: string
+  whatsapp_configured?: boolean
 }
 
 export type EvalRunSummary = {
@@ -214,4 +234,30 @@ export type EvalSummary = {
   llm_calls?: number
   today: string
   nlu: string
+}
+
+export type VoiceCallRow = {
+  id: number
+  provider: string
+  attempt: number
+  status: string
+  language: string
+  script: string
+  error: string | null
+  digits: string | null
+  created_at: string
+}
+
+export type HealthCheck = {
+  status: 'ok' | 'degraded'
+  version: string
+  checks: {
+    database: { ok: boolean; dialect?: string; revision?: string | null; latency_ms?: number; error?: string }
+    tms: { configured: boolean; base_url: string; rate_limit_per_minute: number }
+    llm: { enabled: boolean; model: string | null; circuit: 'open' | 'closed' }
+    whatsapp: { configured: boolean; allowlist_size: number }
+    voice: { provider: string; live: boolean }
+    jobs: { enabled: boolean; running: boolean; last_finished: string | null; last_error: string | null }
+  }
+  requests: { uptime_s: number; requests: number; errors_5xx: number; p50_ms: number | null; p95_ms: number | null }
 }
