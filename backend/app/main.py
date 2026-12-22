@@ -42,8 +42,10 @@ def seed_brands() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
-    if s.app_env == "production" and (s.ops_token in ("", "demo-ops-token") or s.secret_key == "dev-only-change-me"):
-        raise RuntimeError("Refusing to start in production with the default OPS_TOKEN or SECRET_KEY")
+    weak_ops = ("", "demo-ops-token", "change-me-long-random-string")  # defaults and the .env.example placeholders
+    weak_secret = ("", "dev-only-change-me", "change-me-another-long-random-string")
+    if s.app_env == "production" and (s.ops_token in weak_ops or s.secret_key in weak_secret or len(s.ops_token) < 16):
+        raise RuntimeError("Refusing to start in production with a default or short (<16 chars) OPS_TOKEN or a default SECRET_KEY")
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         protect_logger(name)
     init_db()

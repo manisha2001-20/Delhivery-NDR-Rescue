@@ -23,6 +23,8 @@ services:
         sync: false
       - key: TMS_API_KEY          # the console's own sandbox key (evaluators send theirs per request)
         sync: false
+      - key: TMS_WEBHOOK_TOKEN    # only if the TMS webhook is registered; polling works without it
+        generateValue: true
       - key: CORS_ORIGINS         # the Vercel URL, e.g. https://ndr-rescue.vercel.app
         sync: false
       - key: ANTHROPIC_API_KEY    # optional: Claude fallback for unclear messages

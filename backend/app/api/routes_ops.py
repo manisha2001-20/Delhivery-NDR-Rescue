@@ -1,6 +1,8 @@
 """Operations console API. Reads are open but PII-masked; every mutation needs X-Ops-Token."""
 from __future__ import annotations
 
+import hmac
+
 import asyncio
 import uuid
 from datetime import date
@@ -566,8 +568,11 @@ def sync_status():
 async def tms_webhook(payload: dict, db: Session = Depends(get_db), token: str | None = None):
     """Receives ndr.created events. Polling remains the source of truth (events can be dropped)."""
     s = get_settings()
-    if s.app_env == "production" and token != s.secret_key[:16]:
-        raise HTTPException(401, "bad webhook token")
+    # Its own secret (never derived from SECRET_KEY, which encrypts stored TMS keys). Required in
+    # production; without TMS_WEBHOOK_TOKEN there the webhook is refused and polling carries on.
+    if s.tms_webhook_token or s.app_env == "production":
+        if not s.tms_webhook_token or not token or not hmac.compare_digest(token, s.tms_webhook_token):
+            raise HTTPException(401, "bad webhook token")
     raw = payload.get("data") or payload.get("ndr") or payload
     if not isinstance(raw, dict) or "awb" not in raw:
         raise HTTPException(422, "expected an NDR record")

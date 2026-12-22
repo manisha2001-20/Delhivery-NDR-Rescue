@@ -325,3 +325,16 @@ def test_shipment_list_filters_paging_and_latest_conversation_in_sql(api, fake):
     hit = api.get("/api/shipments", params={"search": a.ndr["awb"].lower()}).json()
     assert hit["total"] == 1 and hit["items"][0]["awb"] == a.ndr["awb"]
     assert api.get("/api/shipments", params={"search": "%"}).json()["total"] == 0  # LIKE wildcards are escaped
+
+
+def test_tms_webhook_needs_its_own_token_when_set_or_in_production(api, fake, monkeypatch):
+    from app.core.config import get_settings
+    s = get_settings()
+    rec = next(iter(fake.ndrs.values()))
+    monkeypatch.setattr(s, "tms_webhook_token", "hook-secret")
+    assert api.post("/api/webhooks/tms", json=rec).status_code == 401
+    assert api.post("/api/webhooks/tms", params={"token": s.secret_key[:16]}, json=rec).status_code == 401
+    assert api.post("/api/webhooks/tms", params={"token": "hook-secret"}, json=rec).status_code == 200
+    monkeypatch.setattr(s, "tms_webhook_token", "")
+    monkeypatch.setattr(s, "app_env", "production")
+    assert api.post("/api/webhooks/tms", params={"token": "anything"}, json=rec).status_code == 401
