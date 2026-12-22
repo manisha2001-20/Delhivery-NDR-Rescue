@@ -4,7 +4,10 @@ import { chromium } from 'playwright-core'
 const BASE = process.env.BASE || 'http://localhost:5173'
 const API = process.env.API || 'http://localhost:8000'
 const OUT = process.argv[2] || '.'
-const TOKEN = process.env.OPS_TOKEN || 'demo-ops-token'  // the server's OPS_TOKEN
+// READ_ONLY=1 skips the workflows that write (takeover/reply, simulator, brand save, simulated call)
+// and runs without a token (PII stays masked), so it is safe against production data.
+const READ_ONLY = process.env.READ_ONLY === '1'
+const TOKEN = READ_ONLY ? null : (process.env.OPS_TOKEN || 'demo-ops-token')  // the server's OPS_TOKEN
 const browser = await chromium.launch({ channel: process.env.BROWSER || 'msedge', headless: true })  // msedge | chrome
 const issues = []
 const log = (...a) => console.log(...a)
@@ -53,7 +56,13 @@ await step('shipment detail opens', async () => {
   await p.locator('tbody tr td a').first().click(); await p.getByText('TMS write-backs').waitFor()
 })
 let convUrl
-await step('conversation: take over, desk reply, blocked promise, hand back', async () => {
+if (READ_ONLY) {  // an existing conversation that went through confirmation, chosen without writing
+  const d = await (await fetch(API + '/api/conversations?page_size=50')).json()
+  const c = d.items.find((i) => i.state === 'RESOLVED') || d.items[0]
+  convUrl = BASE + '/conversations/' + c.id
+}
+const wstep = READ_ONLY ? async (label) => log('SKIP', label, '(writes data; READ_ONLY=1)') : step
+await wstep('conversation: take over, desk reply, blocked promise, hand back', async () => {
   await p.goto(BASE + '/conversations', { waitUntil: 'networkidle' })
   await p.locator('ul li button').filter({ hasText: 'Waiting for customer' }).first().click()
   convUrl = p.url()
@@ -65,20 +74,21 @@ await step('conversation: take over, desk reply, blocked promise, hand back', as
   await p.getByText('Hi, this is the NDR desk').first().waitFor()
   await p.getByRole('button', { name: 'Hand back to AI' }).click(); await p.getByRole('button', { name: 'Take over' }).waitFor()
 })
-await step('conversation: simulator customer reply', async () => {
+await wstep('conversation: simulator customer reply', async () => {
   await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.locator('summary', { hasText: 'Simulator' }).click()
   await p.getByLabel('Customer message').fill('tomorrow evening please'); await p.getByRole('button', { name: 'Send', exact: true }).last().click()
   await p.getByText('Just to confirm').first().waitFor({ timeout: 15000 })
 })
 await step('conversation: timeline tab', async () => {
+  if (READ_ONLY) await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.getByRole('tab', { name: 'timeline' }).click(); await p.getByText('Customer message').first().waitFor()
 })
 await step('agent playground', async () => {
   await p.goto(BASE + '/agent', { waitUntil: 'networkidle' })
   await p.getByRole('button', { name: 'Understand' }).click(); await p.getByText('Intent').first().waitFor()
 })
-await step('brand save', async () => {
+await wstep('brand save', async () => {
   await p.goto(BASE + '/brands', { waitUntil: 'networkidle' })
   await p.getByRole('button', { name: 'Save' }).click(); await p.getByText(/saved/).waitFor()
 })
@@ -102,7 +112,7 @@ await step('overview filters, status tiles and CSV export', async () => {
   await p.getByRole('tab', { name: 'Escalated', selected: true }).waitFor()
 })
 
-await step('desk call now (simulated) is labelled as not dialled', async () => {
+await wstep('desk call now (simulated) is labelled as not dialled', async () => {
   await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.getByRole('tab', { name: 'details' }).click()
   await p.getByRole('button', { name: 'Call now (simulated)' }).click()

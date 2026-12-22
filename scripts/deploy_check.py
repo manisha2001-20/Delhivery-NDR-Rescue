@@ -48,6 +48,15 @@ def state(c: httpx.Client, api: str) -> dict:
             "shipments": ships["total"]}
 
 
+def web_checks(c: httpx.Client, api: str, web: str, page: httpx.Response) -> None:
+    check(page.status_code == 200 and "<div id=\"root\"" in page.text, "Console page served", f"HTTP {page.status_code}")
+    deep = c.get(web + "/shipments")
+    check(deep.status_code == 200 and "<div id=\"root\"" in deep.text, "Deep links rewritten to the SPA", f"HTTP {deep.status_code}")
+    scripts = re.findall(r'src="(/assets/[^"]+\.js)"', page.text)
+    bundle = "".join(c.get(web + p).text for p in scripts)
+    check(api in bundle, "Console built with this API URL (VITE_API_URL)",
+          "found" if api in bundle else f"{api} not in the bundle: set VITE_API_URL and redeploy")
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--api", required=True)
@@ -92,14 +101,13 @@ def main() -> int:
             s = None
             check(False, "Console reads", repr(exc)[:200])
 
-        page = c.get(web + "/")
-        check(page.status_code == 200 and "<div id=\"root\"" in page.text, "Console page served", f"HTTP {page.status_code}")
-        deep = c.get(web + "/shipments")
-        check(deep.status_code == 200 and "<div id=\"root\"" in deep.text, "Deep links rewritten to the SPA", f"HTTP {deep.status_code}")
-        scripts = re.findall(r'src="(/assets/[^"]+\.js)"', page.text)
-        bundle = "".join(c.get(web + p).text for p in scripts)
-        check(api in bundle, "Console built with this API URL (VITE_API_URL)",
-              "found" if api in bundle else f"{api} not in the bundle: set VITE_API_URL and redeploy")
+        try:
+            page = c.get(web + "/")
+        except httpx.HTTPError as exc:
+            check(False, "Console page served", f"{web} unreachable ({type(exc).__name__}): deploy the console first")
+            page = None
+        if page is not None:
+            web_checks(c, api, web, page)
 
         if a.snapshot and s:
             open(a.snapshot, "w", encoding="utf-8").write(json.dumps(s, indent=1))
@@ -114,7 +122,6 @@ def main() -> int:
     failed = [n for ok, n, _ in results if not ok]
     print(f"\n{len(results) - len(failed)}/{len(results)} checks passed" + (": failed " + "; ".join(failed) if failed else ""))
     return 1 if failed else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
