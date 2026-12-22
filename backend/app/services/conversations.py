@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import defaultdict
 
 from sqlalchemy import select
@@ -18,6 +19,10 @@ from app.integrations.tms.client import TmsClient, TmsError
 from app.models.entities import Brand, Conversation, LlmUsage, Message, NdrEvent, Shipment, Tenant, utcnow
 from app.services.actions import TmsExecutor, add_timeline, apply_tms_view, is_suppressed
 from app.services.ingest import upsert_ndr
+
+NO_CALL_RE = re.compile(
+    r"(?:don'?t|do not|never|no)\s+(?:phone\s+)?call|call\s+(?:mat|na|nahi|mat\s+karo)|"
+    r"फ़?ोन\s+(?:मत|न)|कॉल\s+(?:मत|न)|அழைக்க\s+வேண்டாம்|கால்\s+பண்ண\s+வேண்டாம்", re.I)
 
 log = logging.getLogger("conversations")
 
@@ -103,7 +108,8 @@ def _store_outbound(db: Session, conv: Conversation, texts: list[str], sender: s
         if check_outgoing(text):  # defence in depth: templates never trigger this
             log.error("blocked an unsafe outbound message in conversation %s", conv.id)
             continue
-        db.add(Message(conversation_id=conv.id, direction="outbound", sender=sender, text=text, language=conv.language))
+        db.add(Message(conversation_id=conv.id, direction="outbound", sender=sender, text=text, language=conv.language,
+                       delivery_status="queued" if conv.channel == "whatsapp" else None))
         sent.append(text)
     if sent:
         conv.last_agent_at = utcnow()
@@ -120,7 +126,8 @@ def latest_conversation(db: Session, shipment: Shipment, ndr: NdrEvent) -> Conve
 
 
 async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb: str, *, source: str = "live",
-                             ndr_raw: dict | None = None, check_shipment: bool = True) -> tuple[Conversation, list[str], bool]:
+                             ndr_raw: dict | None = None, check_shipment: bool = True,
+                             channel: str = "web") -> tuple[Conversation, list[str], bool]:
     """Start (or return the existing) conversation for the shipment's current NDR.
     Returns (conversation, opener messages, created)."""
     if ndr_raw is None:
@@ -142,7 +149,7 @@ async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb
 
     lang = _initial_language(ndr)
     conv = Conversation(tenant_id=tenant.id, shipment_id=shipment.id, ndr_event_id=ndr.id, source=source,
-                        state=A.NEW, language=lang, context={})
+                        state=A.NEW, language=lang, context={}, channel=channel)
     db.add(conv)
     db.flush()
     if is_suppressed(db, tenant, shipment, scope_for(tenant, conv)):
@@ -178,25 +185,26 @@ def _load(db: Session, conv: Conversation) -> tuple[Shipment, NdrEvent, Tenant]:
 
 
 async def handle_customer_messages(db: Session, conv: Conversation, texts: list[str], client: TmsClient, *,
-                                   llm=None, use_llm: bool = True) -> list[str]:
+                                   llm=None, use_llm: bool = True, external_ids: list[str] | None = None) -> list[str]:
     async with _locks[conv.id]:
         db.refresh(conv)
         shipment, ndr, tenant = _load(db, conv)
         if not texts:
             return await _handle_silence(db, conv, shipment, ndr)
         replies: list[str] = []
-        for raw_text in texts:
+        for i, raw_text in enumerate(texts):
             text = (raw_text or "").strip()[:2000]
             if not text:
                 continue
             provider = llm if llm is not None else (get_provider() if use_llm else None)
-            replies += await _handle_one(db, conv, shipment, ndr, tenant, client, text, provider)
+            ext = external_ids[i] if external_ids and i < len(external_ids) else None
+            replies += await _handle_one(db, conv, shipment, ndr, tenant, client, text, provider, ext)
         return replies
 
 
 async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: NdrEvent, tenant: Tenant,
-                      client: TmsClient, text: str, provider) -> list[str]:
-    msg = Message(conversation_id=conv.id, direction="inbound", sender="customer", text=text)
+                      client: TmsClient, text: str, provider, external_id: str | None = None) -> list[str]:
+    msg = Message(conversation_id=conv.id, direction="inbound", sender="customer", text=text, external_id=external_id)
     db.add(msg)
     conv.last_customer_at = utcnow()
     view = shipment_view(shipment, ndr)
@@ -220,6 +228,8 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
 
     msg.intent, msg.language = res.intent, lang
     conv.language = lang
+    if NO_CALL_RE.search(text):
+        ctx = {**ctx, "no_calls": True}  # voice-call consent withdrawn; chat continues
     conv.context = ctx
     conv.state = res.state
     conv.outcome = _merge_outcome(conv.outcome, res.outcome)
@@ -268,13 +278,7 @@ async def _maybe_voice_call(db: Session, conv: Conversation, shipment: Shipment,
     from app.services.voice import request_call
 
     view = shipment_view(shipment, ndr)
-    phone = shipment.customer.phone if shipment.customer else None
-    res = await request_call(phone, conv.language, view.brand, view.item)
-    if res:
-        add_timeline(db, shipment, "VOICE_CALL_QUEUED" if res["status"] != "failed" else "VOICE_CALL_FAILED",
-                     conversation=conv, ai_decision=f"silent after reminder: voice call via {res['provider']}",
-                     api_action="voice_call", api_result=res["status"],
-                     detail={k: v for k, v in res.items() if k != "provider"})
+    await request_call(db, conv, shipment, ndr, language=conv.language, brand=view.brand, item=view.item)
 
 
 # ------------------------------------------------------------------ desk operations
@@ -318,7 +322,7 @@ def operator_message(db: Session, conv: Conversation, text: str, operator: str =
     if violations:
         raise PolicyViolation("Message blocked: it promises a refund, discount or free delivery")
     msg = Message(conversation_id=conv.id, direction="outbound", sender="human", text=text.strip()[:2000],
-                  language=conv.language)
+                  language=conv.language, delivery_status="queued" if conv.channel == "whatsapp" else None)
     db.add(msg)
     conv.last_agent_at = utcnow()
     add_timeline(db, shipment, "HUMAN_MESSAGE", conversation=conv, ai_decision=f"{operator} replied", human=True)

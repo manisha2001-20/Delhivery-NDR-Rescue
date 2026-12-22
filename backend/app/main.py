@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
-from app.api import routes_eval, routes_ops
+from app.api import routes_eval, routes_ops, routes_voice, routes_whatsapp
 from app.core.config import get_settings
 from app.core.pii import configure_logging, protect_logger
 from app.database.session import SessionLocal, init_db
@@ -67,6 +67,8 @@ app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origin_list
                    allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Ops-Token"])
 app.include_router(routes_eval.router)
 app.include_router(routes_ops.router)
+app.include_router(routes_whatsapp.router)
+app.include_router(routes_voice.router)
 
 
 @app.exception_handler(Exception)

@@ -370,19 +370,17 @@ def test_pincode_from_another_metro_updates_the_city(fake):
     assert c.shipment["address"]["city"] == city_for_pincode(target)
 
 
-def test_voice_call_hook_is_off_by_default_and_simulated_when_enabled(fake):
+def test_voice_call_hook_is_off_by_default_and_simulated_when_enabled(fake, monkeypatch):
     from app.core.config import get_settings
     c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "ta")
     c.say(), c.say()
     kinds = [e.kind for e in c.db.scalars(select(TimelineEvent).where(TimelineEvent.conversation_id == c.conv.id))]
-    assert "VOICE_CALL_QUEUED" not in kinds
-    get_settings().voice_provider = "simulated"
-    try:
-        d = Chat(fake, "CUSTOMER_NOT_REACHABLE", "ta")
-        d.say(), d.say()
-        ev = d.db.scalar(select(TimelineEvent).where(TimelineEvent.conversation_id == d.conv.id,
-                                                     TimelineEvent.kind == "VOICE_CALL_QUEUED"))
-        assert ev is not None and ev.api_result == "queued_simulated" and d.conv.state == "HUMAN_HANDOFF"
-        assert "டெலிவரி" in ev.detail["script"] and d.ndr["customer"]["phone"] not in str(ev.detail)
-    finally:
-        get_settings().voice_provider = "none"
+    assert not any(k.startswith("VOICE_") for k in kinds)
+    monkeypatch.setattr(get_settings(), "voice_provider", "simulated")
+    monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)  # no quiet hours in this test
+    d = Chat(fake, "CUSTOMER_NOT_REACHABLE", "ta")
+    d.say(), d.say()
+    ev = d.db.scalar(select(TimelineEvent).where(TimelineEvent.conversation_id == d.conv.id,
+                                                 TimelineEvent.kind == "VOICE_CALL_SIMULATED"))
+    assert ev is not None and ev.api_result == "simulated: no call placed" and d.conv.state == "HUMAN_HANDOFF"
+    assert "டெலிவரி" in ev.detail["script"] and d.ndr["customer"]["phone"] not in str(ev.detail)

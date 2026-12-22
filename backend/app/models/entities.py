@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy import (
+    true,
     JSON,
     Boolean,
     DateTime,
@@ -58,6 +59,7 @@ class Brand(Base):
     greeting: Mapped[str] = mapped_column(String(200), default="")
     signoff: Mapped[str] = mapped_column(String(200), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    voice_calls_enabled: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
 
 
 class Customer(Base):
@@ -123,7 +125,8 @@ class Conversation(Base):
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
     shipment_id: Mapped[int] = mapped_column(ForeignKey("shipments.id"), index=True)
     ndr_event_id: Mapped[int | None] = mapped_column(ForeignKey("ndr_events.id"), nullable=True)
-    source: Mapped[str] = mapped_column(String(20), default="live")  # live | eval | simulator
+    source: Mapped[str] = mapped_column(String(20), default="live")  # live | eval | simulator | whatsapp
+    channel: Mapped[str] = mapped_column(String(20), default="web", server_default="web")  # web | whatsapp
     state: Mapped[str] = mapped_column(String(30), default="NEW", index=True)
     language: Mapped[str] = mapped_column(String(10), default="en")
     mode: Mapped[str] = mapped_column(String(10), default="ai")  # ai | human
@@ -146,6 +149,7 @@ class Conversation(Base):
 
 class Message(Base):
     __tablename__ = "messages"
+    __table_args__ = (UniqueConstraint("external_id", name="uq_messages_external_id"),)  # WhatsApp dedupe
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
     direction: Mapped[str] = mapped_column(String(10))  # inbound | outbound
@@ -155,6 +159,11 @@ class Message(Base):
     intent: Mapped[str | None] = mapped_column(String(40), nullable=True)
     nlu: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Channel delivery (WhatsApp): wamid, and queued | sent | delivered | read | failed | not_sent
+    external_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    delivery_status: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    delivery_error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    send_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
 
@@ -259,3 +268,25 @@ class EvalResult(Base):
     passed: Mapped[bool] = mapped_column(Boolean)
     checks: Mapped[dict] = mapped_column(JSON, default=dict)
     transcript: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class VoiceCall(Base):
+    """One outbound call attempt. status: simulated (nothing dialled) | blocked | queued | initiated |
+    ringing | in-progress | completed | no-answer | busy | failed | canceled."""
+
+    __tablename__ = "voice_calls"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    shipment_id: Mapped[int] = mapped_column(ForeignKey("shipments.id"), index=True)
+    conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversations.id"), nullable=True, index=True)
+    ndr_event_id: Mapped[int | None] = mapped_column(ForeignKey("ndr_events.id"), nullable=True)
+    provider: Mapped[str] = mapped_column(String(20))
+    attempt: Mapped[int] = mapped_column(Integer, default=1)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    external_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True)
+    language: Mapped[str] = mapped_column(String(10))
+    script: Mapped[str] = mapped_column(Text)
+    error: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    digits: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

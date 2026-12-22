@@ -66,14 +66,45 @@ class Settings(BaseSettings):
     # "phone": a STOP silences every shipment of that phone number (production behaviour).
     # Evaluator tenants always use "shipment": sandbox-created NDRs share one placeholder phone.
     opt_out_scope: str = "phone"
-    # bonus: outbound voice call after the reminder goes unanswered. none | simulated
+    # Bonus: outbound voice call after the reminder goes unanswered. none | simulated | twilio
+    # "simulated" records the request only; nothing is dialled and the UI says so.
     voice_provider: str = "none"
+    voice_max_attempts: int = 2          # per NDR, across retries
+    voice_retry_after_minutes: int = 60  # wait before retrying a no-answer / busy / failed call
+    voice_quiet_start_hour: int = 20     # IST: no calls from 20:00 ...
+    voice_quiet_end_hour: int = 9        # ... until 09:00
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    public_base_url: str = ""            # https URL of this API, for provider callbacks
+
+    # WhatsApp Business Cloud API (optional; the web chat works without it)
+    whatsapp_access_token: str = ""
+    whatsapp_phone_number_id: str = ""
+    whatsapp_app_secret: str = ""        # verifies X-Hub-Signature-256 on webhooks
+    whatsapp_verify_token: str = ""      # echoed back during webhook verification
+    whatsapp_api_version: str = "v21.0"
+    whatsapp_opener_template: str = ""   # approved utility template for the first, business-initiated message
+    # Pilot guard: real messages go only to these numbers (comma separated). Sandbox NDRs all carry
+    # one placeholder phone that may belong to a real person, so an empty list sends nothing.
+    whatsapp_recipient_allowlist: str = ""
+    whatsapp_max_send_attempts: int = 3
 
     data_dir: str = Field(default_factory=default_data_dir)
 
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def whatsapp_enabled(self) -> bool:
+        return all([self.whatsapp_access_token, self.whatsapp_phone_number_id, self.whatsapp_app_secret,
+                    self.whatsapp_verify_token])
+
+    @property
+    def whatsapp_allowlist(self) -> set[str]:
+        from app.core.phones import normalize_phone
+        return {normalize_phone(p) for p in self.whatsapp_recipient_allowlist.split(",") if p.strip()}
 
     @property
     def llm_enabled(self) -> bool:

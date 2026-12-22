@@ -18,6 +18,7 @@ os.environ.update({
 })
 
 import pytest  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import close_all_sessions  # noqa: E402
 
 from app.agents import llm  # noqa: E402
@@ -35,6 +36,8 @@ def fake():
     """Fresh database + FakeTms seeded with the first 120 NDR events from the dataset."""
     close_all_sessions()  # PostgreSQL: an open test session would block DROP TABLE
     Base.metadata.drop_all(engine)
+    with engine.begin() as c:  # keep the migration stamp consistent with create_all
+        c.execute(text("DROP TABLE IF EXISTS alembic_version"))
     create_schema_for_tests()
     from app.services import actions
     actions._pin_cache.clear()

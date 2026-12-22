@@ -50,8 +50,8 @@ MIGRATION_LOCK_ID = 7240019  # pg advisory lock: only one instance migrates at a
 def init_db() -> None:
     """Bring the schema to the latest Alembic revision (SQLite and PostgreSQL alike).
 
-    A database created before migrations existed (tables present, no alembic_version) is
-    stamped at the initial revision and then upgraded, so existing data is kept.
+    A database created without migrations (tables present, no alembic_version) is stamped at the
+    revision it matches and then upgraded, so existing data is kept.
     """
     from alembic import command
     from alembic.config import Config
@@ -66,7 +66,11 @@ def init_db() -> None:
         cfg.attributes["connection"] = conn
         tables = set(inspect(conn).get_table_names())
         if "tenants" in tables and "alembic_version" not in tables:
-            command.stamp(cfg, "0001")
+            # created by create_all: already current if it matches the models, else the first release
+            from alembic.autogenerate import compare_metadata
+            from alembic.migration import MigrationContext
+            current = not compare_metadata(MigrationContext.configure(conn), Base.metadata)
+            command.stamp(cfg, "head" if current else "0001")
         command.upgrade(cfg, "head")
 
 

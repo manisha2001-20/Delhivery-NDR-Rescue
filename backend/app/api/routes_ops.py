@@ -346,12 +346,16 @@ def resume(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_d
 
 
 @router.post("/conversations/{cid}/operator-message")
-def operator_message(cid: str, body: TextIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def operator_message(cid: str, body: TextIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
     try:
         m = convs.operator_message(db, _conv_or_404(db, cid), body.text)
     except convs.PolicyViolation as exc:
         raise HTTPException(422, str(exc))
-    return {"id": m.id, "text": m.text}
+    if m.delivery_status == "queued":
+        from app.services.channels import flush_outbox
+        await flush_outbox(db)
+        db.refresh(m)
+    return {"id": m.id, "text": m.text, "delivery_status": m.delivery_status, "delivery_error": m.delivery_error}
 
 
 @router.post("/conversations/{cid}/actions")

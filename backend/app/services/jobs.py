@@ -46,7 +46,8 @@ async def sync_ndrs(*, contact_new: bool | None = None, max_pages: int = 1000) -
                 created += int(is_new)
                 if contact_new and convs.latest_conversation(db, shipment, ndr) is None:
                     await convs.start_conversation(db, tenant, client, raw["awb"], source="live", ndr_raw=raw,
-                                                   check_shipment=False)
+                                                   check_shipment=False,
+                                                   channel="whatsapp" if s.whatsapp_enabled else "web")
                     contacted += 1
         result = {"seen": seen, "new_ndrs": created, "contacted": contacted, "invalid": invalid}
         sync_state["last_result"] = result
@@ -95,6 +96,26 @@ async def recover_pending_writes() -> int:
         db.close()
 
 
+async def flush_whatsapp() -> dict:
+    from app.services.channels import flush_outbox
+
+    db = SessionLocal()
+    try:
+        return await flush_outbox(db)
+    finally:
+        db.close()
+
+
+async def retry_voice_calls() -> int:
+    from app.services.voice import retry_due_calls
+
+    db = SessionLocal()
+    try:
+        return await retry_due_calls(db)
+    finally:
+        db.close()
+
+
 async def scheduler(stop: asyncio.Event) -> None:
     s = get_settings()
     last_sync = 0.0
@@ -106,6 +127,10 @@ async def scheduler(stop: asyncio.Event) -> None:
                 await sync_ndrs()
             await follow_up_silent_customers()
             await recover_pending_writes()
+            if s.whatsapp_enabled:
+                await flush_whatsapp()
+            if s.voice_provider != "none":
+                await retry_voice_calls()
         except Exception:
             log.exception("background job failed")
         try:

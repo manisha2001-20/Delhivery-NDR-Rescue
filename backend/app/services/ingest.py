@@ -6,6 +6,7 @@ from datetime import datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.phones import normalize_phone
 from app.core.pii import hash_value
 from app.models.entities import Brand, Customer, NdrEvent, Shipment, Tenant, utcnow
 
@@ -45,7 +46,7 @@ def get_brand(db: Session, name: str) -> Brand:
 
 
 def phone_hash(tenant: Tenant, phone: str) -> str:
-    return hash_value(phone or "", salt=f"{tenant.id}:")
+    return hash_value(normalize_phone(phone or ""), salt=f"{tenant.id}:")
 
 
 def upsert_ndr(db: Session, tenant: Tenant, raw: dict, source: str = "poll") -> tuple[Shipment, NdrEvent, bool]:
