@@ -60,7 +60,7 @@ export default function Conversations() {
             </Select>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+        <div className="min-h-0 flex-1 overflow-y-auto scroll-thin" tabIndex={0} role="region" aria-label="Conversation list">
           {list.isError ? <ErrorBox error={list.error} /> : !list.data ? <Spinner /> : !list.data.items.length ? (
             <Empty title="No conversations" hint="Start one from a shipment, or create a sandbox NDR in Settings." />
           ) : (
@@ -154,7 +154,7 @@ function Thread({ id }: { id: string }) {
             <span><span className="font-semibold">Escalated to the NDR desk:</span> {c.handoff_reason ? label({}, c.handoff_reason) : 'taken over by the desk'}. {human ? 'The AI is paused until you hand it back.' : 'Take over to reply and act.'}</span>
           </div>
         )}
-        <div className="chat-bg min-h-0 flex-1 overflow-y-auto px-4 py-4 scroll-thin">
+        <div className="chat-bg min-h-0 flex-1 overflow-y-auto px-4 py-4 scroll-thin" tabIndex={0} role="region" aria-label="Messages">
           <div className="mx-auto max-w-2xl space-y-2">
             {c.messages.map((msg) => <Bubble key={msg.id} m={msg} />)}
             {silenced && <p className="py-2 text-center text-xs text-ink-2"><span className="rounded-md bg-white/80 px-2 py-1">Customer opted out. No further messages will be sent.</span></p>}
@@ -189,7 +189,7 @@ function Thread({ id }: { id: string }) {
             <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={cn('flex-1 py-2.5 capitalize', tab === t ? 'border-b-2 border-brand-700 font-medium text-brand-700' : 'text-ink-2')}>{t}</button>
           ))}
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto scroll-thin">
+        <div className="min-h-0 flex-1 overflow-y-auto scroll-thin" tabIndex={0} role="tabpanel" aria-label={tab === 'details' ? 'Details' : 'Timeline'}>
           {tab === 'timeline' ? <Timeline items={c.timeline} /> : <Details c={c} canAct={canAct} onDone={refresh} />}
         </div>
       </Card>
