@@ -40,6 +40,9 @@ def seed_brands() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    s = get_settings()
+    if s.app_env == "production" and (s.ops_token in ("", "demo-ops-token") or s.secret_key == "dev-only-change-me"):
+        raise RuntimeError("Refusing to start in production with the default OPS_TOKEN or SECRET_KEY")
     init_db()
     seed_brands()
     db = SessionLocal()

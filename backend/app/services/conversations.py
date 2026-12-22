@@ -38,8 +38,13 @@ class PolicyViolation(Exception):
     pass
 
 
-def scope_for(tenant: Tenant) -> str:
-    return get_settings().opt_out_scope if tenant.is_console else "shipment"
+def scope_for(tenant: Tenant, conv: Conversation | None = None) -> str:
+    """Phone-wide opt-out for real console traffic. Evaluator tenants and simulator conversations use
+    shipment scope: every sandbox-created NDR carries the same placeholder phone number, so a phone-wide
+    STOP there would silence unrelated test shipments."""
+    if not tenant.is_console or (conv is not None and conv.source == "simulator"):
+        return "shipment"
+    return get_settings().opt_out_scope
 
 
 def shipment_view(shipment: Shipment, ndr: NdrEvent) -> A.ShipmentView:
@@ -110,7 +115,7 @@ async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb
                         state=A.NEW, language=lang, context={})
     db.add(conv)
     db.flush()
-    if is_suppressed(db, tenant, shipment, scope_for(tenant)):
+    if is_suppressed(db, tenant, shipment, scope_for(tenant, conv)):
         conv.state, conv.outcome = A.OPTED_OUT, None
         add_timeline(db, shipment, "SUPPRESSED", conversation=conv,
                      ai_decision="customer previously opted out: not contacted")
@@ -179,7 +184,7 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
         db.commit()
         return []
 
-    executor = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor="ai", opt_out_scope=scope_for(tenant))
+    executor = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor="ai", opt_out_scope=scope_for(tenant, conv))
     agent = A.NdrAgent(view, executor, llm=provider, ops_contact=get_settings().ops_contact)
     res, ctx, lang = await agent.on_message(text, conv.state, dict(conv.context or {}), conv.language)
 
@@ -284,7 +289,7 @@ async def operator_action(db: Session, conv: Conversation, client: TmsClient, ac
         check = await TmsExecutor(db, tenant, client, shipment, ndr, conv).check_pincode(str(payload.get("pincode", "")))
         if check is not None and not check.get("serviceable"):
             raise PolicyViolation("Pincode is invalid or not serviceable")
-    executor = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor="human", opt_out_scope=scope_for(tenant))
+    executor = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor="human", opt_out_scope=scope_for(tenant, conv))
     out = await executor.execute(action, payload)
     if out.ok:
         conv.outcome = _merge_outcome(conv.outcome, action)

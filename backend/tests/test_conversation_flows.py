@@ -332,3 +332,22 @@ def test_timeline_records_customer_ai_api_and_status(fake):
     assert write.api_result.startswith("200") and write.shipment_status == "REATTEMPT_SCHEDULED"
     msg = [e for e in evs if e.kind == "CUSTOMER_MESSAGE"]
     assert msg[0].customer_text and msg[-1].ai_decision and msg[-1].api_action == "reattempt"
+
+
+def test_simulator_stop_does_not_silence_other_shipments_with_same_placeholder_phone(fake):
+    db = SessionLocal()
+    tenant = console_tenant(db)
+    a, b = fake.create_ndr("CUSTOMER_NOT_REACHABLE", "en", "Demo"), fake.create_ndr("COD_NOT_READY", "en", "Demo")
+    assert a["customer"]["phone"] == b["customer"]["phone"]
+
+    async def go(awb):
+        async with make_client("tms_fake_key") as c:
+            return await convs.start_conversation(db, tenant, c, awb, source="simulator")
+    conv_a, _, _ = asyncio.run(go(a["awb"]))
+
+    async def stop():
+        async with make_client("tms_fake_key") as c:
+            return await convs.handle_customer_messages(db, conv_a, ["STOP"], c)
+    asyncio.run(stop())
+    conv_b, opener, _ = asyncio.run(go(b["awb"]))
+    assert conv_a.state == "OPTED_OUT" and opener and conv_b.state == "WAITING_FOR_CUSTOMER"

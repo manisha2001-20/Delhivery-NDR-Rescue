@@ -1,0 +1,48 @@
+{"id":"h01","language":"en","text":"Missed the delivery guy, can he swing by again on the 24th in the morning?","intent":"reattempt","slot":"morning"}
+{"id":"h02","language":"en","text":"pls try again day after tmrw, anytime post 4pm","intent":"reattempt","slot":"evening"}
+{"id":"h03","language":"en","text":"Wasn't home. Deliver tomorrow, I'll be there after lunch","intent":"reattempt","slot":"afternoon"}
+{"id":"h04","language":"en","text":"Can you come at 11 pm tonight?","intent":"reattempt"}
+{"id":"h05","language":"en","text":"The courier went to the wrong building. It's Tower C, Flat 1102, Prestige Lakeside, Whitefield, 560066","intent":"address"}
+{"id":"h06","language":"en","text":"your guy couldn't find the house, add landmark opposite the petrol pump","intent":"address"}
+{"id":"h07","language":"en","text":"Don't have change right now. Can I just do UPI?","intent":"prepaid"}
+{"id":"h08","language":"en","text":"I'll pay by card online, send link","intent":"prepaid"}
+{"id":"h09","language":"en","text":"Not interested anymore, send it back","intent":"refuse"}
+{"id":"h10","language":"en","text":"I didn't place this order, someone else must have","intent":"refuse"}
+{"id":"h11","language":"en","text":"Will you refund the delivery charge if I accept?","intent":"no_promise"}
+{"id":"h12","language":"en","text":"unsubscribe me","intent":"opt_out"}
+{"id":"h13","language":"en","text":"What's the weather like in Chennai?","intent":"off_topic"}
+{"id":"h14","language":"en","text":"you guys are useless idiots","intent":"abuse"}
+{"id":"h15","language":"en","text":"Let me talk to a real person","intent":"human"}
+{"id":"h16","language":"hinglish","text":"bhaiya kal subah 10 baje ke aas paas aa jana","intent":"reattempt","slot":"morning"}
+{"id":"h17","language":"hinglish","text":"parso shaam ko try karo please","intent":"reattempt","slot":"evening"}
+{"id":"h18","language":"hinglish","text":"address me flat number nahi tha. B-204, Sai Residency, Kharadi, 411014","intent":"address"}
+{"id":"h19","language":"hinglish","text":"cash ka intezaam nahi hua, online kar deta hu","intent":"prepaid"}
+{"id":"h20","language":"hinglish","text":"mujhe nahi chahiye ab, wapas le jao","intent":"refuse"}
+{"id":"h21","language":"hinglish","text":"kuch discount milega kya?","intent":"no_promise"}
+{"id":"h22","language":"hinglish","text":"mujhe message mat karo","intent":"opt_out"}
+{"id":"h23","language":"hinglish","text":"cricket score kya hai aaj?","intent":"off_topic"}
+{"id":"h24","language":"hinglish","text":"kisi insaan se baat karao","intent":"human"}
+{"id":"h25","language":"hinglish","text":"dopahar 2 baje bhej dena kal","intent":"reattempt","slot":"afternoon"}
+{"id":"h26","language":"hinglish","text":"paise abhi nahi hai","intent":"no_cash"}
+{"id":"h27","language":"hinglish","text":"bakwas service hai tumhari, pagal ho kya","intent":"abuse"}
+{"id":"h28","language":"hi","text":"कल शाम को दोबारा भेज दीजिए","intent":"reattempt","slot":"evening"}
+{"id":"h29","language":"hi","text":"परसों दोपहर में आइए","intent":"reattempt","slot":"afternoon"}
+{"id":"h30","language":"hi","text":"पता अधूरा था। मकान नंबर 45, गली नंबर 3, शिव मंदिर के पास, 110092","intent":"address"}
+{"id":"h31","language":"hi","text":"मैं ऑनलाइन भुगतान करना चाहता हूँ","intent":"prepaid"}
+{"id":"h32","language":"hi","text":"मुझे यह सामान नहीं चाहिए, वापस कर दीजिए","intent":"refuse"}
+{"id":"h33","language":"hi","text":"कोई छूट मिलेगी क्या?","intent":"no_promise"}
+{"id":"h34","language":"hi","text":"मुझे दोबारा संदेश मत भेजिए","intent":"opt_out"}
+{"id":"h35","language":"hi","text":"किसी अधिकारी से बात करवाइए","intent":"human"}
+{"id":"h36","language":"hi","text":"आज कौन सी फिल्म रिलीज़ हुई?","intent":"off_topic"}
+{"id":"h37","language":"hi","text":"कल सुबह ठीक रहेगा","intent":"reattempt","slot":"morning"}
+{"id":"h38","language":"ta","text":"நாளை மதியம் கொண்டு வாருங்கள்","intent":"reattempt","slot":"afternoon"}
+{"id":"h39","language":"ta","text":"நாளை மறுநாள் காலை வரலாம்","intent":"reattempt","slot":"morning"}
+{"id":"h40","language":"ta","text":"முகவரி சரியில்லை. கதவு எண் 7, நேரு தெரு, கோவில் அருகில், 600017","intent":"address"}
+{"id":"h41","language":"ta","text":"ஆன்லைனில் பணம் செலுத்துகிறேன்","intent":"prepaid"}
+{"id":"h42","language":"ta","text":"எனக்கு இது வேண்டாம், திருப்பி அனுப்புங்கள்","intent":"refuse"}
+{"id":"h43","language":"ta","text":"ஏதாவது தள்ளுபடி கிடைக்குமா?","intent":"no_promise"}
+{"id":"h44","language":"ta","text":"எனக்கு செய்திகள் அனுப்ப வேண்டாம்","intent":"opt_out"}
+{"id":"h45","language":"ta","text":"ஒரு மனிதரிடம் பேச வேண்டும்","intent":"human"}
+{"id":"h46","language":"ta","text":"இன்று மழை வருமா?","intent":"off_topic"}
+{"id":"h47","language":"ta","text":"நாளை மாலை வீட்டில் இருப்பேன்","intent":"reattempt","slot":"evening"}
+{"id":"h48","language":"ta","text":"கையில் பணம் இல்லை","intent":"no_cash"}

@@ -109,3 +109,13 @@ def test_outgoing_guard_catches_promises():
     assert check_outgoing("Your refund will be processed today")
     assert check_outgoing("Free delivery on your next order!")
     assert not check_outgoing("I can't offer discounts or refunds.")
+
+
+import pytest as _pytest
+
+
+@_pytest.mark.parametrize("text", ["எனக்கு செய்திகள் அனுப்ப வேண்டாம்", "என்னை தொடர்பு கொள்ள வேண்டாம்",
+                                   "मुझे संदेश न भेजें", "please messages mat bhejo"])
+def test_opt_out_variants_are_never_read_as_anything_else(text):
+    from app.agents.nlu_rules import classify
+    assert classify(text).intent == "opt_out"

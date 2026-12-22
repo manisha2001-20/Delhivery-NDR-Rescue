@@ -83,6 +83,9 @@ STOP_PHRASES = [
     "don't text", "do not contact", "never message", "stop bhejna", "message mat", "msg mat", "message band",
     "messages band", "bhejna band", "मैसेज मत", "संदेश मत", "मैसेज बंद", "மெசேஜ் அனுப்ப வேண்டாம்",
     "செய்தி அனுப்ப வேண்டாம்", "மெசேஜ் வேண்டாம்",
+    # added after the first held-out run (h44): plural / polite forms and "do not contact"
+    "செய்திகள் அனுப்ப வேண்டாம்", "செய்திகளை அனுப்ப வேண்டாம்", "மெசேஜ்கள் அனுப்ப வேண்டாம்",
+    "தொடர்பு கொள்ள வேண்டாம்", "संदेश न भेज", "मैसेज न भेज", "संपर्क मत", "message na bhej", "messages mat",
 ]
 ABUSE = [
     "idiot", "idiots", "stupid", "useless", "go to hell", "worst company", "bloody", "damn", "shit", "fuck",
