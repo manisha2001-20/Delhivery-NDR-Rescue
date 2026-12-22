@@ -258,3 +258,18 @@ def test_csv_reports_have_no_customer_identity(api, fake):
     langs = api.get("/api/reports/languages.csv").text
     assert langs.splitlines()[0] == "language,total,rescued,rto,pending,rescue_rate,median_minutes"
     assert api.get("/api/reports/nope.csv").status_code == 404
+
+
+def test_wrong_ops_tokens_lock_the_client_out(api):
+    from app.core.security import AUTH_LIMITER
+    AUTH_LIMITER.failures.clear()
+    try:
+        for _ in range(10):
+            assert api.post("/api/auth/check", headers={"X-Ops-Token": "guess"}).status_code == 401
+        r = api.post("/api/auth/check", headers={"X-Ops-Token": "test-ops-token"})
+        assert r.status_code == 429  # even the right token waits out the lockout
+        detail = "/api/shipments/NO-SUCH-AWB"  # reveals PII with a valid token, so guesses count here too
+        assert api.get(detail, headers={"X-Ops-Token": "guess"}).status_code == 429
+        assert api.get(detail).status_code == 404  # anonymous masked reads are never locked out
+    finally:
+        AUTH_LIMITER.failures.clear()

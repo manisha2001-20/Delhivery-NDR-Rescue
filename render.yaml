@@ -1,5 +1,8 @@
-# Render Blueprint: the API as a Docker web service plus a managed Postgres.
-# Secrets marked sync: false are entered in the Render dashboard, never committed.
+# Render Blueprint: the API as a Docker web service plus a managed PostgreSQL database.
+# Free plans: the service sleeps after 15 min idle (first request then takes ~1 min) and a free
+# database expires 30 days after creation. Change both `plan:` values to paid plans to avoid that.
+# Secrets marked sync: false are typed into the Render dashboard, never committed.
+# Migrations run automatically at startup (Alembic, under a PostgreSQL advisory lock).
 services:
   - type: web
     name: ndr-rescue-api
@@ -7,22 +10,30 @@ services:
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     plan: free
+    region: singapore
     healthCheckPath: /api/health
     envVars:
       - key: APP_ENV
         value: production
       - key: DATABASE_URL
         fromDatabase: { name: ndr-rescue-db, property: connectionString }
-      - key: TMS_API_KEY
-        sync: false
-      - key: ANTHROPIC_API_KEY
-        sync: false
-      - key: OPS_TOKEN
-        sync: false
       - key: SECRET_KEY
         generateValue: true
-      - key: CORS_ORIGINS
+      - key: OPS_TOKEN            # long random string; the console asks for it before any desk action
         sync: false
+      - key: TMS_API_KEY          # the console's own sandbox key (evaluators send theirs per request)
+        sync: false
+      - key: CORS_ORIGINS         # the Vercel URL, e.g. https://ndr-rescue.vercel.app
+        sync: false
+      - key: ANTHROPIC_API_KEY    # optional: Claude fallback for unclear messages
+        sync: false
+      - key: LOG_FORMAT
+        value: json
+      - key: VOICE_PROVIDER       # none | simulated | twilio
+        value: simulated
+      - key: AUTO_CONTACT_NEW_NDRS  # demo: sync imports NDRs without messaging all of them
+        value: "false"
 databases:
   - name: ndr-rescue-db
     plan: free
+    region: singapore

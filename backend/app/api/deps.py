@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import hmac
+from fastapi import Header, HTTPException, Request
 
-from fastapi import Header, HTTPException
-
-from app.core.config import get_settings
+from app.core.security import check_ops_token, client_id
 
 
-def has_ops_token(x_ops_token: str | None = Header(default=None)) -> bool:
-    """Read endpoints are open but PII-masked; a valid ops token reveals raw customer text."""
-    return bool(x_ops_token) and hmac.compare_digest(x_ops_token, get_settings().ops_token)
+def has_ops_token(request: Request, x_ops_token: str | None = Header(default=None)) -> bool:
+    """Read endpoints are open but PII-masked; a valid ops token reveals raw customer text.
+    Wrong tokens count towards the same brute-force lockout as the write endpoints."""
+    return check_ops_token(x_ops_token, client_id(request))
 
 
 def http_error(status: int, message: str) -> HTTPException:

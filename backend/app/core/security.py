@@ -4,9 +4,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import time
+from collections import defaultdict, deque
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Header, HTTPException, status
+from fastapi import Header, HTTPException, Request, status
 
 from app.core.config import get_settings
 
@@ -31,10 +33,51 @@ def key_fingerprint(api_key: str) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()[:16]
 
 
-def require_ops_token(x_ops_token: str | None = Header(default=None)) -> str:
+class FailedAuthLimiter:
+    """Brute-force guard: after MAX wrong tokens from one client within WINDOW seconds,
+    every token check from that client answers 429 until the window passes."""
+
+    MAX, WINDOW = 10, 300
+
+    def __init__(self) -> None:
+        self.failures: dict[str, deque[float]] = defaultdict(deque)
+
+    def _recent(self, client: str) -> deque[float]:
+        q, now = self.failures[client], time.monotonic()
+        while q and now - q[0] > self.WINDOW:
+            q.popleft()
+        return q
+
+    def blocked(self, client: str) -> bool:
+        return len(self._recent(client)) >= self.MAX
+
+    def fail(self, client: str) -> None:
+        self._recent(client).append(time.monotonic())
+
+
+AUTH_LIMITER = FailedAuthLimiter()
+
+
+def check_ops_token(token: str | None, client: str) -> bool:
+    """True for the right token; raises 429 while a client is locked out. Wrong tokens count."""
+    if not token:
+        return False  # anonymous, PII-masked reads are never locked out
+    if AUTH_LIMITER.blocked(client):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                            detail="Too many wrong ops tokens; try again in a few minutes")
+    if hmac.compare_digest(token, get_settings().ops_token):
+        return True
+    AUTH_LIMITER.fail(client)
+    return False
+
+
+def client_id(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
+def require_ops_token(request: Request, x_ops_token: str | None = Header(default=None)) -> str:
     """Every mutating console endpoint (takeover, operator messages, manual actions,
     brand edits, sync) needs the ops token. Read-only views are PII-masked instead."""
-    expected = get_settings().ops_token
-    if not x_ops_token or not hmac.compare_digest(x_ops_token, expected):
+    if not check_ops_token(x_ops_token, client_id(request)):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Ops token required")
-    return x_ops_token
+    return x_ops_token or ""
