@@ -49,7 +49,9 @@ def main() -> int:
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
-    samples = [json.loads(l) for l in (ROOT / "data/source/sample_conversations.jsonl").read_text(encoding="utf-8").splitlines()]
+    src = ROOT / "data/source/sample_conversations.jsonl"
+    path = src if src.exists() else ROOT / "data/sample/sample_conversations.jsonl"  # same file, public copy
+    samples = [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
     wanted = set(filter(None, args.actions.split(",")))
     chosen, per = [], defaultdict(int)
     langs_seen = defaultdict(set)
