@@ -10,9 +10,24 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data model, AI design, multilingual processing, security, trade-offs |
 | [docs/API.md](docs/API.md) | Every endpoint, including the evaluation contract |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Render + Vercel + PostgreSQL, step by step, with a verification checklist |
+| [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md) | Every requirement (M1–M6, G1–G2, bonuses) with status and evidence; security audit; what remains |
 | [docs/TESTING.md](docs/TESTING.md) | Test and evaluation report: what was run, and the real results |
 | [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) | Connecting real Claude, WhatsApp and Twilio accounts: steps, costs, verification |
 | [docs/COMPETITION_GUIDE.md](docs/COMPETITION_GUIDE.md) | 20-minute walkthrough, demo and failure scenarios, evaluator questions and answers |
+
+## Status at a glance
+**Live-tested** against the real service: TMS sandbox integration and write-backs. **Implemented and tested** locally (automated + browser): agent, console, PostgreSQL, safety. **Mock-tested** (real provider APIs replaced by documented-shape mocks): Claude fallback, WhatsApp Cloud API, Twilio voice. **Pending**: public deployment, and the first real Claude call, WhatsApp message and phone call. Details: [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md).
+
+## Technology
+| Layer | Stack |
+|---|---|
+| API | Python 3.11, FastAPI, SQLAlchemy 2, Alembic, httpx, Pydantic 2 |
+| Database | PostgreSQL 16 (production), SQLite (local, tests) |
+| AI | Deterministic multilingual rule parser; Claude `claude-opus-5-6` via the Anthropic Python SDK (structured JSON output) as fallback |
+| Channels | WhatsApp Business Cloud API (Graph API), Twilio Programmable Voice, web chat |
+| Console | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query, Recharts |
+| Tests | pytest (174), Playwright via playwright-core + axe-core (`e2e/`) |
+| Hosting | Render (Docker web service + PostgreSQL), Vercel (static console) |
 
 ## What it does
 - **Reaches every NDR.** Polls the TMS feed (paginated, 30 req/min, retries on 500s) and accepts the TMS webhook; opens one conversation per new failure.
@@ -29,13 +44,14 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 ## Results (measured on 22 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
 | What | Result |
 |---|---|
-| Automated tests (`cd backend && pytest`) | **173 passed on SQLite and 173 passed on PostgreSQL 16.2**, no network or private data needed |
+| Automated tests (`cd backend && pytest`) | **174 passed on SQLite and 174 passed on PostgreSQL 16.2**, no network or private data needed |
 | 300 gold conversations replayed end to end (outcome + exact TMS writes + safety checks) | **300/300**. The parser was built while reading these samples, so treat this as an upper bound |
 | 48 held-out phrasings, never used for tuning (single-message intent + slot) | **43/48 (89.6%)**; Tamil weakest (81.8%). The 5 misses fall to "unclear", where the agent asks again or Claude takes over |
 | Live TMS sandbox through the evaluation endpoints, API on PostgreSQL, TMS state read back | **9/9** (one per gold action), no duplicate events |
 | Claude fallback against the real Anthropic endpoint | Failure path verified (rejected key: no answer, rules stand, breaker opens, 0 ms afterwards). **Classification accuracy with a real key: not measured yet** (no key on the build machine); `scripts/llm_live_check.py` runs it |
 | API latency on PostgreSQL (2,044 NDRs, p50) | 4 ms health, 10–18 ms metrics, 9 ms shipment list, 11 ms conversation detail, 11 ms CSV export |
-| Browser workflow audit (Playwright, desktop + phone) | 14/14 workflows pass |
+| Browser workflow audit (`e2e/`, desktop + phone) | 14/14 workflows pass |
+| Accessibility (axe-core, WCAG 2.1 A/AA, 10 pages × desktop + phone) | No violations |
 | WhatsApp and Twilio against their real endpoints | Credential checks reach Meta's Graph API and Twilio's API and report their errors (invalid credentials → 401, reported cleanly). **No real message or call sent yet**: needs accounts, see [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) |
 
 Reproduce: `python scripts/run_eval.py` (offline) and `python scripts/live_smoke.py --api http://localhost:8000` (real sandbox).
@@ -61,7 +77,7 @@ cd backend
 python -m venv .venv && . .venv/Scripts/activate      # Windows Git Bash; on macOS/Linux: . .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --port 8000    # SQLite by default; migrations run on start
-pytest                              # 173 tests, about 60 s
+pytest                              # 174 tests, about 80 s
 
 cd ../frontend
 npm install

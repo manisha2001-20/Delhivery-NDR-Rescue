@@ -1,6 +1,6 @@
 # Competition guide: walkthrough, demos and hard questions
 
-All numbers here come from [TESTING.md](TESTING.md). If an evaluator asks for something that was not measured, say so; the honest answer is part of the design.
+All numbers here come from [TESTING.md](TESTING.md). Requirement-by-requirement status and evidence: [READINESS_REPORT.md](READINESS_REPORT.md). Be precise about the four levels: live-tested (TMS sandbox), implemented and tested (agent, console, PostgreSQL, safety), mock-tested (Claude, WhatsApp, Twilio) and pending (deployment, first real Claude call, WhatsApp message and phone call). If an evaluator asks for something that was not measured, say so; the honest answer is part of the design.
 
 ## The story in four sentences
 1. 18% of COD shipments fail the first attempt; each return costs the brand ₹150–200, and the desk reaches only ~35% of customers by phone, often after the shipment is already marked for return.

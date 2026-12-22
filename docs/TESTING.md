@@ -8,15 +8,15 @@ Everything below was run on 22 Dec 2026 on the build machine (Windows 11, Python
 
 | Database | Result |
 |---|---|
-| SQLite | **173 passed** (57 s) |
-| PostgreSQL 16.2 | **173 passed** (75 s) |
+| SQLite | **174 passed** (78 s) |
+| PostgreSQL 16.2 | **174 passed** (156 s) |
 
 | File | Tests | Covers |
 |---|---|---|
 | `test_understanding.py` | 49 | Intent, day, slot, address and pincode extraction in en/hi/hinglish/ta; STOP in every script; "sun" is not Sunday; log PII filter |
 | `test_conversation_flows.py` | 32 | Every failure reason end to end against a TMS double that mirrors the sandbox rules: confirm-before-write, exactly-once writes, STOP, abuse, promises refused, reminder then desk, takeover/resume, TMS 500/429/timeouts, write failures told honestly, simulated voice, injection right after the opener writes nothing |
 | `test_channels.py` | 30 | WhatsApp: disabled → 404, verification handshake, forged/unsigned → 401, payload shapes, template then text, delivery ticks never downgrade, Meta retry dedupe, STOP, pilot allowlist, Graph errors retried then failed, Hindi/Hinglish/Tamil end to end, web chat unaffected. Voice: Twilio call per language, consent/quiet hours/attempt cap, "don't call me", signed callbacks, keypress → desk without writes, Twilio rejection, no-answer retry up to the cap, simulated never claims a call; real calls only to allowlisted numbers; pilot mode routes WhatsApp and calls to the tester's own number end to end; desk "Call now" reports honestly; WhatsApp sandbox NDR needs configuration; `hello_world` test template and parameterised templates (no customer identity). Old-schema database upgraded in place |
-| `test_api.py` | 24 | Evaluation contract, PII masking and reveal, metrics and filters, funnel, CSV without PII, SQL list filters and paging (conversations and shipments), health/readiness/503, JSON logs, ops-token lockout (per client behind the proxy), TMS webhook token |
+| `test_api.py` | 25 | Evaluation contract, PII masking and reveal, metrics and filters, funnel, CSV without PII, SQL list filters and paging (conversations and shipments), health/readiness/503, JSON logs, ops-token lockout (per client behind the proxy), TMS webhook token, SECRET_KEY change → clear 409 then self-heal |
 | `test_llm_fallback.py` | 19 | Request shape (structured output, fallbacks, fenced customer text), 429 retry then success, persistent 429 / 529 / timeout → rules, refusal / schema_enforcement_failed / max_tokens ignored, invalid label rejected, circuit breaker, no key → no provider, an ambiguous message per language, LLM "yes" cannot confirm, LLM cannot supply an address, low confidence ignored, weekday mapping |
 | `test_tms_client.py` | 11 | Auth header, missing/bad key, every page of the NDR feed, lookup by AWB, retry after 500 then success, retries exhausted → unavailable, 429 waits for `Retry-After`, limiter stays under 30/min, writes require an idempotency key, idempotent replay does not double-book, business errors not retried |
 | `test_database.py` | 5 | Migrations equal the models; legacy database stamped, not recreated; unique idempotency key; rollback; 20 parallel starts → one conversation |
@@ -50,6 +50,20 @@ None of them causes a wrong write: "unclear" leads to a clarifying question (or 
 `python scripts/live_smoke.py --api http://localhost:8000`, with the API running on PostgreSQL: a fresh sandbox tenant, real NDRs created in the sandbox, conversations driven through the evaluation endpoints, then the shipment read back from the TMS.
 
 **9/9 passed** (one per gold action: re-attempt, address update, prepaid, RTO, opt-out, no-promise, redirect, abuse, no reply), no duplicate TMS events.
+
+## 3b. Production-mode replica of the Render image
+
+Docker is not installed on the build machine, so the image itself was not built. Instead, exactly what the Dockerfile copies (`backend/app`, `alembic.ini`, `migrations`, `data`, from the committed tree) was placed in a fresh folder, installed from `requirements.txt` only, and started with the container's command and Render's settings (`APP_ENV=production`, a `postgres://` URL to a **new, empty** PostgreSQL database, JSON logs, `TRUSTED_PROXY_HOPS=1`, a Vercel-style CORS origin).
+
+| Check | Result |
+|---|---|
+| Start with a 5-character `OPS_TOKEN` | Refused: "Refusing to start in production with a default or short (<16 chars) OPS_TOKEN…" |
+| Start with real settings | Migrated the empty database to 0002; `/api/health` ok, PostgreSQL |
+| CORS | Preflight from the configured origin 200; no `Access-Control-Allow-Origin` for a foreign origin |
+| `live_smoke.py` against it | **9/9** against the real TMS sandbox |
+| Restart on the same database ("redeploy") | 9 conversations still there; no migration re-ran; revision 0002 |
+| Write without token / security headers | 401 / `nosniff`, `DENY`, `no-referrer`, request id |
+| Restart with a **different** `SECRET_KEY` | **Bug found:** evaluator conversations answered 500 (stored TMS key undecryptable). Fixed: clear 409 telling the evaluator to call start again, and start re-encrypts the key (same fingerprint) so the conversation continues; the console tenant heals at startup. Rerun: 409 as designed; automated test added |
 
 ## 4. Claude fallback
 
@@ -101,7 +115,9 @@ Latency, 30 requests each, 2,044 NDRs and 30 conversations:
 
 `npm run build` (TypeScript `tsc -b` + Vite) and `npm run lint` (oxlint): clean.
 
-Playwright audit against the built console and the PostgreSQL API, desktop 1440 px and phone 390 px: **14/14 workflows pass**: shipment filter + search, paging, shipment detail, takeover → desk reply → blocked promise (422 by design) → hand back, simulator reply, timeline, decision panel, agent playground, brand save, wrong-token error, overview filters + status tiles + CSV export honouring filters, desk "Call now" in simulated mode labelled as not dialled, mobile drawer navigation, AWB jump box.
+`e2e/workflows.mjs` (in the repository; see [e2e/README.md](../e2e/README.md)) against the built console and the PostgreSQL API, desktop 1440 px and phone 390 px: **14/14 workflows pass**: shipment filter + search, paging, shipment detail, takeover → desk reply → blocked promise (422 by design) → hand back, simulator reply, timeline, decision panel, agent playground, brand save, wrong-token error, overview filters + status tiles + CSV export honouring filters, desk "Call now" in simulated mode labelled as not dialled, mobile drawer navigation, AWB jump box.
+
+Accessibility: `e2e/a11y.mjs` runs axe-core (WCAG 2.0/2.1 A and AA rules) on 10 pages (overview, shipments, a shipment, inbox, a conversation, agent, analytics, brands, logs, settings) at desktop and phone width. First run: 2 rule violations (text contrast of the secondary grey on tinted backgrounds; the scrollable log table not keyboard-reachable). Fixed (grey darkened to #646b77, ≥ 4.73:1 on every background; log region focusable and labelled). Rerun: **no violations on 20 page views**.
 
 ## 7. Not tested
 

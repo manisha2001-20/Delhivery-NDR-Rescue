@@ -7,6 +7,9 @@ Vercel (static React console) ──HTTPS──▶ Render web service (Docker, F
                                                    └──▶ optional: Claude API, WhatsApp Cloud API, Twilio
 ```
 
+## Current status
+**Not deployed yet** (22 Dec 2026). The blueprint, Dockerfile, migrations, health checks and Vercel config are in the repository and were exercised locally where possible: migrations, health checks and the app itself on PostgreSQL 16.2. The Docker image has **not** been built on the build machine (Docker is not installed there); Render's first build is its first build. The public URLs will be added here only after the checklist in section 5 passes against them.
+
 ## Cost
 | Option | Monthly | Trade-off |
 |---|---|---|
