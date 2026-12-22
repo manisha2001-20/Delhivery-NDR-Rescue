@@ -16,7 +16,7 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | [docs/COMPETITION_GUIDE.md](docs/COMPETITION_GUIDE.md) | 20-minute walkthrough, demo and failure scenarios, evaluator questions and answers |
 
 ## Status at a glance
-**Live-tested** against the real service: TMS sandbox integration and write-backs. **Implemented and tested** locally (automated + browser): agent, console, PostgreSQL, safety. **Mock-tested** (real provider APIs replaced by documented-shape mocks): Claude fallback, WhatsApp Cloud API, Twilio voice. **Pending**: public deployment, and the first real Claude call, WhatsApp message and phone call. Details: [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md).
+**Live-tested** against the real service: TMS sandbox integration and write-backs. **Implemented and tested** locally (automated + browser): agent, console, PostgreSQL, safety. **Mock-tested** (real provider APIs replaced by documented-shape mocks): Claude fallback, WhatsApp Cloud API, Twilio voice. **Deployed and verified**: console https://ndr-rescue-console.vercel.app, API https://ndr-rescue-api.onrender.com (Render, PostgreSQL); results in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **Pending**: the first real Claude call, WhatsApp message and phone call. Details: [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md).
 
 ## Technology
 | Layer | Stack |

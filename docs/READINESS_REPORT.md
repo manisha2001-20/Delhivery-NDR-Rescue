@@ -18,7 +18,7 @@ Status of every requirement, with the evidence an evaluator can check. Last upda
 | Claude fallback | **Mock-tested**, plus failure path **live-tested** against the real endpoint (rejected key). Accuracy with a real key: **pending** (needs a key and credits) |
 | WhatsApp Business Cloud API | **Mock-tested**; credential check reaches the real Graph API. Real message: **pending** (needs Meta app + deployment) |
 | Twilio voice (bonus) | **Mock-tested**; credential check reaches the real Twilio API. Real call: **pending** (needs Twilio account + deployment) |
-| Public deployment (Render + Vercel) | **Pending**: needs the owner's dashboard steps ([DEPLOYMENT.md](DEPLOYMENT.md)) |
+| Public deployment (Render + Vercel) | **Live-tested**: https://ndr-rescue-console.vercel.app and https://ndr-rescue-api.onrender.com; 13/13 deployment checks, 9/9 live smoke, 10/10 read-only browser workflows, no accessibility violations ([DEPLOYMENT.md](DEPLOYMENT.md)) |
 
 ## Mandatory requirements
 
@@ -97,7 +97,6 @@ Overview (all nine required metrics plus funnel, trends, language/brand performa
 ## What remains, and what it needs
 | Item | Needs | Cost |
 |---|---|---|
-| Public deployment | Owner creates the Render blueprint and Vercel project | Free tier |
 | Claude live accuracy | `ANTHROPIC_API_KEY` with credits | Credit purchase (reported $5 minimum) needs approval; the test uses ≈ $0.09 |
 | Real WhatsApp conversation | Meta developer app with the free test number; deployed webhook | Free |
 | Real phone call | Twilio trial; calls to Indian mobiles may need a paid upgrade | Trial free; upgrade needs approval |
