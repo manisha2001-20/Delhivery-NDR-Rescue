@@ -86,6 +86,21 @@ def test_server_errors_are_retried_then_rules_take_over(provider_with):
     assert len(rec.requests) == 2  # first try + 1 retry (LLM_MAX_RETRIES)
 
 
+def test_rate_limit_is_retried_then_succeeds(provider_with):
+    rate = (429, {"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+    p, rec = provider_with([rate, (200, _message(GOOD))])
+    r = classify(p)
+    assert r is not None and r.intent == "reattempt"
+    assert len(rec.requests) == 2  # the SDK backs off and retries a 429 once
+
+
+def test_rate_limit_that_persists_falls_back_to_rules(provider_with):
+    rate = (429, {"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+    p, rec = provider_with([rate])
+    assert classify(p) is None
+    assert len(rec.requests) == 2
+
+
 def test_timeout_returns_none(provider_with):
     p, _ = provider_with([httpx.ReadTimeout("slow")])
     assert classify(p) is None

@@ -154,6 +154,21 @@ def test_opener_goes_as_template_then_replies_as_text_with_delivery_ticks(api, f
     assert fake.write_counts[(c.ndr["awb"], "reattempt")] == 1
 
 
+@pytest.mark.parametrize("lang,text,marker", [
+    ("hi", "कल शाम को भेज दीजिए", "शाम"),
+    ("hinglish", "kal shaam ko bhej do", "shaam"),
+    ("ta", "நாளை மாலை அனுப்புங்கள்", "மாலை"),
+])
+def test_whatsapp_conversations_reply_in_the_customers_language(api, fake, wa, lang, text, marker):
+    c = wa_chat(fake, lang=lang)
+    r = signed(api, inbound(f"wamid.{lang}", text))
+    assert r.status_code == 200 and r.json()["handled"] == 1
+    reply = wa.sent[-1]
+    assert reply["type"] == "text" and marker in reply["text"]["body"]
+    signed(api, inbound(f"wamid.{lang}.yes", {"hi": "हाँ", "hinglish": "haan", "ta": "ஆம்"}[lang]))
+    assert fake.write_counts[(c.ndr["awb"], "reattempt")] == 1
+
+
 def test_meta_retries_are_deduplicated(api, fake, wa):
     c = wa_chat(fake)
     assert signed(api, inbound("wamid.dup", "tomorrow evening")).json()["handled"] == 1
@@ -305,6 +320,45 @@ def test_keypress_hands_to_desk_without_any_tms_write(api, fake, twilio):
     conv = c.db.get(type(c.conv), c.conv.id)
     assert conv.mode == "human" and conv.state == "HUMAN_HANDOFF"
     assert c.total_writes() == 0
+
+
+def test_twilio_rejecting_a_call_is_recorded_as_failed_and_the_chat_goes_on(fake, twilio, monkeypatch):
+    monkeypatch.setattr(voice.TwilioVoice, "transport", httpx.MockTransport(
+        lambda r: httpx.Response(400, json={"code": 21211, "message": "The 'To' number is not a valid phone number."})))
+    c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "en")
+    call = _call(c, NOON)
+    assert call.status == "failed" and "not a valid phone number" in call.error and call.external_id is None
+    c.db.commit()
+    kinds = [e.kind for e in c.db.scalars(select(TimelineEvent).where(TimelineEvent.conversation_id == c.conv.id))]
+    assert "VOICE_CALL_FAILED" in kinds
+    c.say("tomorrow evening")  # the WhatsApp/web conversation is unaffected
+    c.say("yes")
+    assert fake.write_counts[(c.ndr["awb"], "reattempt")] == 1
+
+
+def test_unanswered_call_is_retried_once_after_the_wait_then_stops(api, fake, twilio, monkeypatch):
+    import asyncio
+    from datetime import timedelta
+    monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)  # no quiet hours for this test
+    c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "hi")
+    call = _call(c, NOON)
+    c.db.commit()
+    _twilio_post(api, f"/api/voice/status?call={call.id}", {"CallSid": call.external_id, "CallStatus": "no-answer"})
+    assert asyncio.run(voice.retry_due_calls(c.db)) == 0  # not before VOICE_RETRY_AFTER_MINUTES
+    c.db.expire_all()
+    c.db.execute(text("UPDATE voice_calls SET updated_at = :t"), {"t": datetime.now(timezone.utc).replace(tzinfo=None)
+                                                                  - timedelta(minutes=61)})
+    c.db.commit()
+    assert asyncio.run(voice.retry_due_calls(c.db)) == 1
+    assert len(twilio.calls) == 2
+    second = c.db.scalars(select(VoiceCall).order_by(VoiceCall.id.desc())).first()
+    assert second.attempt == 2 and second.language == "hi"
+    _twilio_post(api, f"/api/voice/status?call={second.id}", {"CallSid": second.external_id, "CallStatus": "busy"})
+    c.db.execute(text("UPDATE voice_calls SET updated_at = :t"), {"t": datetime.now(timezone.utc).replace(tzinfo=None)
+                                                                  - timedelta(minutes=61)})
+    c.db.commit()
+    assert asyncio.run(voice.retry_due_calls(c.db)) == 0  # VOICE_MAX_ATTEMPTS = 2
+    assert len(twilio.calls) == 2
 
 
 def test_simulated_provider_never_claims_a_placed_call(fake, monkeypatch):

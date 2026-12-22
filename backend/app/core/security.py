@@ -72,6 +72,15 @@ def check_ops_token(token: str | None, client: str) -> bool:
 
 
 def client_id(request: Request) -> str:
+    """The client's address for the brute-force guard. Behind a reverse proxy (Render) every
+    request comes from the proxy, so with TRUSTED_PROXY_HOPS=n we take the n-th address from the
+    right of X-Forwarded-For: the one our own proxy appended. Entries further left are written
+    by the client and could be forged to dodge the lockout, so they are never used."""
+    hops = get_settings().trusted_proxy_hops
+    if hops > 0:
+        chain = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        if len(chain) >= hops:
+            return chain[-hops]
     return request.client.host if request.client else "unknown"
 
 

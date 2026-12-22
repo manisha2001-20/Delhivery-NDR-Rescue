@@ -273,3 +273,55 @@ def test_wrong_ops_tokens_lock_the_client_out(api):
         assert api.get(detail).status_code == 404  # anonymous masked reads are never locked out
     finally:
         AUTH_LIMITER.failures.clear()
+
+
+def test_lockout_is_per_client_behind_the_proxy(api, monkeypatch):
+    from app.core.config import get_settings
+    from app.core.security import AUTH_LIMITER
+    monkeypatch.setattr(get_settings(), "trusted_proxy_hops", 1)
+    AUTH_LIMITER.failures.clear()
+    try:
+        attacker = {"X-Ops-Token": "guess", "X-Forwarded-For": "203.0.113.9"}
+        for _ in range(10):
+            api.post("/api/auth/check", headers=attacker)
+        assert api.post("/api/auth/check", headers=attacker).status_code == 429
+        # a forged left-hand entry does not give the attacker a fresh address
+        forged = {**attacker, "X-Forwarded-For": "1.2.3.4, 203.0.113.9"}
+        assert api.post("/api/auth/check", headers=forged).status_code == 429
+        # the desk, at another address, is not locked out by the attacker
+        desk = {"X-Ops-Token": "test-ops-token", "X-Forwarded-For": "198.51.100.7"}
+        assert api.post("/api/auth/check", headers=desk).status_code == 200
+    finally:
+        AUTH_LIMITER.failures.clear()
+
+
+def test_shipment_list_filters_paging_and_latest_conversation_in_sql(api, fake):
+    import asyncio
+
+    from app.services import jobs
+    a, b, c = _seed_three(fake)
+    asyncio.run(jobs.sync_ndrs(contact_new=False))
+    everything = api.get("/api/shipments", params={"page_size": 200}).json()
+    assert everything["total"] == len(fake.ndrs) == len(everything["items"])
+    by_awb = {i["awb"]: i for i in everything["items"]}
+    assert by_awb[a.ndr["awb"]]["conversation_id"] == a.conv.id and by_awb[a.ndr["awb"]]["outcome"] == "reattempt"
+    assert by_awb[c.ndr["awb"]]["state"] == "HUMAN_HANDOFF"
+    assert all(i["customer"] is None or "*" in i["customer"] for i in everything["items"])  # masked
+    # newest first, and pages are disjoint and complete
+    times = [i["attempted_at"] for i in everything["items"]]
+    assert times == sorted(times, reverse=True)
+    p1 = api.get("/api/shipments", params={"page_size": 50, "page": 1}).json()["items"]
+    p2 = api.get("/api/shipments", params={"page_size": 50, "page": 2}).json()["items"]
+    p3 = api.get("/api/shipments", params={"page_size": 50, "page": 3}).json()["items"]
+    assert [i["awb"] for i in p1 + p2 + p3] == [i["awb"] for i in everything["items"]]
+    # each filter matches the same rows as filtering the full list
+    for key, value in [("state", "HUMAN_HANDOFF"), ("state", "NOT_CONTACTED"), ("language", a.conv.language),
+                       ("reason", "CUSTOMER_REFUSED"), ("brand", by_awb[b.ndr["awb"]]["brand"]),
+                       ("source", by_awb[a.ndr["awb"]]["source"]), ("status", by_awb[b.ndr["awb"]]["shipment_status"])]:
+        field = {"reason": "reason_code", "status": "shipment_status"}.get(key, key)
+        want = [i["awb"] for i in everything["items"] if i[field] == value]
+        got = api.get("/api/shipments", params={key: value, "page_size": 200}).json()
+        assert got["total"] == len(want) and [i["awb"] for i in got["items"]] == want, key
+    hit = api.get("/api/shipments", params={"search": a.ndr["awb"].lower()}).json()
+    assert hit["total"] == 1 and hit["items"][0]["awb"] == a.ndr["awb"]
+    assert api.get("/api/shipments", params={"search": "%"}).json()["total"] == 0  # LIKE wildcards are escaped

@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     )
 
     app_env: str = "development"
+    trusted_proxy_hops: int = 0  # 1 on Render: client IP = right-most X-Forwarded-For entry
     log_format: str = "text"  # text | json (one JSON object per line)
     database_url: str = f"sqlite:///{(ROOT_DIR / 'backend' / 'ndr_rescue.db').as_posix()}"
 

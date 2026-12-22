@@ -99,7 +99,11 @@ class TwilioVoice:
                                      auth=(s.twilio_account_sid, s.twilio_auth_token)) as http:
             r = await http.post(url, data=data)
         if r.status_code >= 300:
-            raise RuntimeError(f"twilio {r.status_code}: {r.json().get('message', '')[:150] if r.content else ''}")
+            try:
+                detail = str(r.json().get("message", ""))[:150]
+            except ValueError:  # an HTML error page from a proxy
+                detail = ""
+            raise RuntimeError(f"twilio {r.status_code}: {detail}".rstrip(": "))
         body = r.json()
         return body.get("status", "queued"), body.get("sid")
 

@@ -7,7 +7,7 @@ from datetime import date
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, select, text
+from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.agents import agent as A
@@ -221,47 +221,51 @@ def list_shipments(search: str | None = None, reason: str | None = None, status:
                    language: str | None = None, brand: str | None = None, state: str | None = None,
                    source: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
                    db: Session = Depends(get_db)):
-    rows = db.execute(
-        select(NdrEvent, Shipment).join(Shipment, Shipment.id == NdrEvent.shipment_id).order_by(desc(NdrEvent.attempted_at))
-    ).all()
-    latest: dict[int, Conversation] = {}
-    for c in db.scalars(select(Conversation).order_by(Conversation.created_at)).all():
-        if c.ndr_event_id:
-            latest[c.ndr_event_id] = c
-    brands = {b.id: b.name for b in db.scalars(select(Brand)).all()}
-    out = []
+    # Latest conversation per NDR, joined in SQL; filters, count and paging run in the database.
+    newest = (select(Conversation.ndr_event_id, func.max(Conversation.created_at).label("mx"))
+              .where(Conversation.ndr_event_id.is_not(None)).group_by(Conversation.ndr_event_id).subquery())
+    lang = func.coalesce(Conversation.language, NdrEvent.preferred_language, "unknown")
+    st = func.coalesce(Conversation.state, "NOT_CONTACTED")
+    src = func.coalesce(Conversation.source, NdrEvent.source)
+    base = (select(NdrEvent, Shipment, Conversation, Brand.name)
+            .join(Shipment, Shipment.id == NdrEvent.shipment_id)
+            .outerjoin(Brand, Brand.id == Shipment.brand_id)
+            .outerjoin(newest, newest.c.ndr_event_id == NdrEvent.id)
+            .outerjoin(Conversation, and_(Conversation.ndr_event_id == NdrEvent.id,
+                                          Conversation.created_at == newest.c.mx)))
     q = (search or "").strip().lower()
-    for ndr, s in rows:
-        conv = latest.get(ndr.id)
-        lang = conv.language if conv else (ndr.preferred_language or "unknown")
-        item = {
-            "awb": s.awb, "ndr_id": ndr.ndr_id, "brand": brands.get(s.brand_id, ""), "reason_code": ndr.reason_code,
+    if q:
+        base = base.where(or_(func.lower(Shipment.awb).contains(q, autoescape=True),
+                              func.lower(NdrEvent.ndr_id).contains(q, autoescape=True)))
+    if reason:
+        base = base.where(NdrEvent.reason_code == reason)
+    if status:
+        base = base.where(Shipment.status == status)
+    if language:
+        base = base.where(lang == language)
+    if brand:
+        base = base.where(Brand.name == brand)
+    if state:
+        base = base.where(st == state)
+    if source:
+        base = base.where(src == source)
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = db.execute(base.order_by(desc(NdrEvent.attempted_at), NdrEvent.id)
+                      .offset((page - 1) * page_size).limit(page_size)).all()
+    items = []
+    for ndr, s, conv, brand_name in rows:
+        items.append({
+            "awb": s.awb, "ndr_id": ndr.ndr_id, "brand": brand_name or "", "reason_code": ndr.reason_code,
             "courier_remark": ndr.courier_remark, "attempt_no": ndr.attempt_no, "attempted_at": iso(ndr.attempted_at),
             "customer": mask_name(_customer_name(s, ndr)), "city": (s.address or {}).get("city"),
-            "language": lang, "shipment_status": s.status, "payment_mode": s.payment_mode, "cod_amount": s.cod_amount,
+            "language": conv.language if conv else (ndr.preferred_language or "unknown"),
+            "shipment_status": s.status, "payment_mode": s.payment_mode, "cod_amount": s.cod_amount,
             "conversation_id": conv.id if conv else None, "state": conv.state if conv else "NOT_CONTACTED",
             "mode": conv.mode if conv else None, "outcome": conv.outcome if conv else None,
             "source": conv.source if conv else ndr.source, "opted_out": s.opted_out,
             "updated_at": iso(max(filter(None, [as_utc(s.updated_at), as_utc(conv.updated_at) if conv else None]))),
-        }
-        if q and q not in s.awb.lower() and q not in ndr.ndr_id.lower():
-            continue
-        if reason and ndr.reason_code != reason:
-            continue
-        if status and s.status != status:
-            continue
-        if language and lang != language:
-            continue
-        if brand and item["brand"] != brand:
-            continue
-        if state and item["state"] != state:
-            continue
-        if source and item["source"] != source:
-            continue
-        out.append(item)
-    total = len(out)
-    start = (page - 1) * page_size
-    return {"total": total, "page": page, "page_size": page_size, "items": out[start:start + page_size]}
+        })
+    return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
 def _timeline(db: Session, shipment: Shipment, reveal: bool) -> list[dict]:
