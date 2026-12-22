@@ -49,6 +49,8 @@ Set `CORS_ORIGINS` on Render to the exact Vercel URL (no trailing slash); Render
 ## 5. Verify the deployment
 Run these against the public URLs; a deployment counts as done only when all pass.
 
+Most of them are automated: `python scripts/deploy_check.py --api <api> --web <console> --snapshot before.json` checks liveness, readiness on PostgreSQL, headers, refused writes and webhooks, input validation, CORS both ways, dashboard reads, the console page, deep links and that the console was built with this API URL. After a redeploy, `--compare before.json` checks the data is still there. Then run `scripts/live_smoke.py`, and `e2e/` (`BASE=<console> API=<api>`) for the browser workflows and accessibility.
+
 | # | Check | Expect |
 |---|---|---|
 | 1 | `GET <api>/api/health/live` | 200 (the first call after idle can take ~1 min on the free plan) |
