@@ -39,7 +39,11 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     llm_model: str = "claude-opus-5-6"
     llm_effort: str = "low"
-    llm_timeout_seconds: float = 20.0
+    llm_timeout_seconds: float = 10.0  # per attempt; a chat reply must not hang on the LLM
+    llm_max_retries: int = 1           # SDK retries on 429/5xx/connection errors
+    llm_min_confidence: float = 0.6    # below this the LLM's label is ignored
+    llm_breaker_failures: int = 3      # consecutive failures that open the circuit breaker
+    llm_breaker_cooldown_seconds: int = 120
     # USD per million tokens, used for cost-per-rescue reporting
     llm_input_usd_per_mtok: float = 4.0
     llm_output_usd_per_mtok: float = 20.0

@@ -131,3 +131,16 @@ def test_log_filter_masks_phone_email_and_pincode():
     out = rec.getMessage()
     assert "9876543210" not in out and "a@b.com" not in out and "411021" not in out
     assert "DLVS2E4AB1FF" in out and "2026-12-22" in out
+
+
+@pytest.mark.parametrize("text,is_sunday", [
+    ("whenever the sun goes down", False),
+    ("sun bhai, kal shaam ko aana", False),
+    ("on sun please", True),
+    ("next sun evening", True),
+    ("sunday morning", True),
+])
+def test_bare_sun_is_a_day_only_in_day_position(text, is_sunday):
+    from app.agents.nlu_rules import classify
+    u = classify(text)
+    assert (u.weekday_requested == 6) is is_sunday, (text, u.weekday_requested, u.date)

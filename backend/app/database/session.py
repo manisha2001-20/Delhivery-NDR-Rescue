@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import get_settings
@@ -42,8 +43,35 @@ def configure_engine(url: str) -> None:
     SessionLocal.configure(bind=engine)
 
 
+BACKEND_DIR = Path(__file__).resolve().parents[2]
+MIGRATION_LOCK_ID = 7240019  # pg advisory lock: only one instance migrates at a time
+
+
 def init_db() -> None:
+    """Bring the schema to the latest Alembic revision (SQLite and PostgreSQL alike).
+
+    A database created before migrations existed (tables present, no alembic_version) is
+    stamped at the initial revision and then upgraded, so existing data is kept.
+    """
+    from alembic import command
+    from alembic.config import Config
+
     from app.models import entities  # noqa: F401  (register tables)
+
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
+    with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": MIGRATION_LOCK_ID})
+        cfg.attributes["connection"] = conn
+        tables = set(inspect(conn).get_table_names())
+        if "tenants" in tables and "alembic_version" not in tables:
+            command.stamp(cfg, "0001")
+        command.upgrade(cfg, "head")
+
+
+def create_schema_for_tests() -> None:
+    from app.models import entities  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
 

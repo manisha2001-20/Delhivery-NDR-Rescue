@@ -4,6 +4,8 @@ WORKDIR /srv
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 COPY backend/app backend/app
+COPY backend/alembic.ini backend/alembic.ini
+COPY backend/migrations backend/migrations
 # data/sample is always present; data/source (private pack) is included only if it exists in the build context
 COPY data data
 RUN useradd --create-home app && chown -R app /srv

@@ -27,6 +27,7 @@ from app.agents.dates import SLOTS, allowed_dates, today_ist, validate_reattempt
 from app.agents.llm import IntentProvider
 from app.agents.nlu_rules import Understanding, classify
 from app.agents.pincodes import resolve_city
+from app.core.config import get_settings
 from app.core.pii import redact_for_llm
 
 log = logging.getLogger("agent")
@@ -65,6 +66,9 @@ class ActionOutcome:
 class ToolExecutor(Protocol):
     async def check_pincode(self, pincode: str) -> dict | None: ...
     async def execute(self, action: str, payload: dict) -> ActionOutcome: ...
+
+
+WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
 @dataclass
@@ -202,7 +206,11 @@ class NdrAgent:
         if r is None:
             return u, None
         usage = {"model": r.model, "input_tokens": r.input_tokens, "output_tokens": r.output_tokens}
-        if r.confidence < 0.6 or r.intent == "unclear":
+        if r.confidence < get_settings().llm_min_confidence or r.intent == "unclear":
+            return u, usage
+        if r.intent == "yes" and state == AWAITING_CONFIRMATION:
+            # A TMS write needs the customer's explicit yes; a model's reading of an ambiguous
+            # message is not consent. The agent asks again instead.
             return u, usage
         # The LLM may only re-label the intent and add a day/slot; it never supplies an address
         # (it never saw one) and safety intents keep their rule-based handlers.
@@ -213,6 +221,11 @@ class NdrAgent:
             from datetime import timedelta
             d = self.today + timedelta(days=r.day_offset)
             u.date, u.day_offset = d.isoformat(), r.day_offset
+        elif r.weekday in WEEKDAYS:
+            from app.agents.dates import next_weekday
+            wd = WEEKDAYS.index(r.weekday)
+            d = self.today if wd == self.today.weekday() else next_weekday(wd, self.today)
+            u.date, u.day_offset, u.weekday_requested = d.isoformat(), (d - self.today).days, wd
         if r.slot in SLOTS:
             u.slot = r.slot
         elif r.slot == "night":

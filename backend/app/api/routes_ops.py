@@ -555,9 +555,11 @@ async def _run_eval(run_id: int, use_llm: bool) -> None:
         run.summary, run.total, run.passed, run.status = summary, summary["total"], summary["passed"], "finished"
     except Exception as exc:  # report, never fake
         run.status, run.summary = "failed", {"error": str(exc)}
-    run.finished_at = utcnow()
-    db.commit()
-    db.close()
+    try:
+        run.finished_at = utcnow()
+        db.commit()
+    finally:
+        db.close()
 
 
 @router.post("/eval/runs")

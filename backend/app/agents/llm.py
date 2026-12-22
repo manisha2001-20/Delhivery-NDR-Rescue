@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -81,14 +82,14 @@ class IntentProvider(Protocol):
 
 
 class AnthropicProvider:
-    def __init__(self) -> None:
+    def __init__(self, http_client=None) -> None:
         import anthropic  # imported lazily so the app runs without the SDK configured
 
         s = get_settings()
         self.model = s.llm_model
         self.effort = s.llm_effort
         self.client = anthropic.AsyncAnthropic(api_key=s.anthropic_api_key, timeout=s.llm_timeout_seconds,
-                                               max_retries=2)
+                                               max_retries=s.llm_max_retries, http_client=http_client)
         self._anthropic = anthropic
 
     async def classify(self, redacted_text: str, *, state: str, reason_code: str,
@@ -103,15 +104,22 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": user}],
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": INTENT_SCHEMA}},
         )
+        if not BREAKER.allow():
+            return None
+        t0 = time.monotonic()
         try:
             try:
                 resp = await self.client.beta.messages.create(
                     betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
             except self._anthropic.BadRequestError:
                 resp = await self.client.messages.create(**kwargs)  # fallbacks not available for this model
-        except self._anthropic.APIError as exc:
+        except self._anthropic.APIError as exc:  # includes timeouts and connection errors
+            BREAKER.failure()
             log.warning("LLM call failed: %s", type(exc).__name__)
             return None
+        BREAKER.success()
+        log.info("LLM classify %s in %d ms", resp.stop_reason, (time.monotonic() - t0) * 1000)
+        # refusal / schema_enforcement_failed / max_tokens: no usable label, the rules' answer stands
         if resp.stop_reason != "end_turn":
             log.warning("LLM gave no usable output: %s", resp.stop_reason)
             return None
@@ -122,12 +130,42 @@ class AnthropicProvider:
             return None
         if data.get("intent") not in INTENTS:
             return None
+        if not isinstance(data.get("confidence"), (int, float)):
+            data["confidence"] = 0.0
         return LlmResult(
             intent=data["intent"], language=data.get("language", "en"), day_offset=data.get("day_offset"),
             weekday=data.get("weekday"), slot=data.get("slot"), confidence=float(data.get("confidence", 0.5)),
             input_tokens=resp.usage.input_tokens, output_tokens=resp.usage.output_tokens, model=resp.model,
         )
 
+
+class CircuitBreaker:
+    """After N consecutive LLM failures, skip the LLM for a cooldown: customers get the
+    rule-based reply immediately instead of waiting on timeouts during an outage."""
+
+    def __init__(self) -> None:
+        self.failures = 0
+        self.open_until = 0.0
+
+    def allow(self) -> bool:
+        return time.monotonic() >= self.open_until
+
+    def failure(self) -> None:
+        s = get_settings()
+        self.failures += 1
+        if self.failures >= s.llm_breaker_failures:
+            self.open_until = time.monotonic() + s.llm_breaker_cooldown_seconds
+            self.failures = 0
+            log.warning("LLM circuit open for %ss", s.llm_breaker_cooldown_seconds)
+
+    def success(self) -> None:
+        self.failures, self.open_until = 0, 0.0
+
+    def status(self) -> str:
+        return "open" if not self.allow() else "closed"
+
+
+BREAKER = CircuitBreaker()
 
 _provider: IntentProvider | None = None
 _injected: bool = False

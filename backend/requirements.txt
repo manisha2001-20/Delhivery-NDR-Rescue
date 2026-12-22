@@ -7,3 +7,4 @@ httpx==0.29.0
 anthropic==2.24.0
 cryptography==51.0.1
 psycopg[binary]==3.3.10
+alembic==1.20.1

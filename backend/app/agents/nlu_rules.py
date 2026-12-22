@@ -162,8 +162,9 @@ WEEKDAYS = {
     3: ["thursday", "thu", "thurs", "guruvar", "guruwar", "गुरुवार", "வியாழன்"],
     4: ["friday", "fri", "shukravar", "shukrawar", "शुक्रवार", "வெள்ளி"],
     5: ["saturday", "sat", "shanivar", "shaniwar", "शनिवार", "சனி"],
-    6: ["sunday", "sun", "ravivar", "raviwar", "itwar", "रविवार", "ஞாயிறு"],
+    6: ["sunday", "ravivar", "raviwar", "itwar", "रविवार", "ஞாயிறு"],  # bare "sun": see SUN_ABBREV
 }
+SUN_ABBREV = re.compile(r"\b(?:on|this|next|coming)\s+sun\b\.?|\bsun\b\.?(?=\s+(?:morning|afternoon|evening|night|\d))")
 MONTHS = {m: i + 1 for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
 SLOT_WORDS = {
@@ -227,6 +228,10 @@ def parse_day(text_l: str, today: date) -> tuple[date | None, int | None]:
     for wd, words in WEEKDAYS.items():
         for pos in _positions(text_l, words):
             found.append((pos, next_weekday(wd, today) if wd != today.weekday() else today, wd))
+    # "sun" alone is too ambiguous ("the sun goes down"; Hinglish "sun bhai" = "listen"):
+    # count it only in a day position, e.g. "on sun", "next sun", "sun evening".
+    for m in SUN_ABBREV.finditer(text_l):
+        found.append((m.start(), next_weekday(6, today) if today.weekday() != 6 else today, 6))
     for m in re.finditer(r"(\d{4})-(\d{2})-(\d{2})", text_l):
         try:
             found.append((m.start(), date(int(m[1]), int(m[2]), int(m[3])), None))
