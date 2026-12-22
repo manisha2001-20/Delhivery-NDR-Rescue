@@ -1,0 +1,9 @@
+.git
+.env
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.db*
+frontend/dist
+eval_reports/*.json
+delivery_pack.zip

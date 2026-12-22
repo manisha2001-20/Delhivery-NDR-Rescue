@@ -19,3 +19,16 @@ dist/
 delivery_pack.zip
 eval_reports/*.json
 !eval_reports/.gitkeep
+# the original challenge datasets contain customer names, phones and addresses: never commit them.
+# Public, PII-free substitutes live in data/sample/ (see scripts/make_sample_data.py).
+data/source/*.jsonl
+data/source/*.json
+data/source/*.csv
+*.zip
+# misc
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.pem
+*.key

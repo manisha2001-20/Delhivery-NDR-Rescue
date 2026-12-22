@@ -10,6 +10,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 ROOT_DIR = Path(__file__).resolve().parents[3]
 
 
+def default_data_dir() -> str:
+    """The original challenge pack (data/source, never committed) when present, otherwise the public,
+    PII-free data/sample (synthetic NDR events + the 300 gold conversations). DATA_DIR overrides both."""
+    private = ROOT_DIR / "data" / "source"
+    if (private / "ndr_events.jsonl").exists() and (private / "sample_conversations.jsonl").exists():
+        return str(private)
+    return str(ROOT_DIR / "data" / "sample")
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=(str(ROOT_DIR / ".env"), ".env"), env_file_encoding="utf-8", extra="ignore"
@@ -54,7 +63,7 @@ class Settings(BaseSettings):
     # Evaluator tenants always use "shipment": sandbox-created NDRs share one placeholder phone.
     opt_out_scope: str = "phone"
 
-    data_dir: str = str(ROOT_DIR / "data" / "source")
+    data_dir: str = Field(default_factory=default_data_dir)
 
     @property
     def cors_origin_list(self) -> list[str]:

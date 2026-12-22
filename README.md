@@ -44,7 +44,7 @@ cd backend
 python -m venv .venv && .venv/Scripts/activate      # or source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 uvicorn app.main:app --port 8000          # SQLite by default; tables and brands are created on start
-pytest                                    # 98 tests, about 20 s, no network needed
+pytest                                    # 98 tests, about 20 s, no network or private data needed
 
 cd ../frontend
 npm install
@@ -73,5 +73,7 @@ Docker (API + Postgres + console): `docker compose up --build`.
 - Tested on SQLite. The Postgres path (psycopg 3, `docker-compose.yml`, `render.yaml`) is configured but has not been run here.
 - The rule parser misses unusual phrasings (see the held-out misses in `eval_reports`). These get a clarifying question, or the LLM when it's configured.
 
-## Data
-`data/source/` holds the original pilot pack, unmodified. `data/heldout/phrasings.jsonl` holds our own held-out test phrasings.
+## Data and privacy
+The original challenge pack's NDR feed contains customer names, phone numbers and addresses, so it is **not in this repository**. The app runs out of the box on `data/sample/`: 2,000 synthetic NDR events, plus the 300 gold conversations, which hold no customer identity and passed a PII gate. With the original pack in `data/source/` (gitignored), the app uses it automatically. See [data/README.md](data/README.md).
+
+The evaluation API needs no local data at all, because it reads every NDR live from the TMS sandbox with the evaluator's key.

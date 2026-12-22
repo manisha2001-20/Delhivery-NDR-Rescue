@@ -4,7 +4,8 @@ WORKDIR /srv
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 COPY backend/app backend/app
-COPY data/source data/source
+# data/sample is always present; data/source (private pack) is included only if it exists in the build context
+COPY data data
 RUN useradd --create-home app && chown -R app /srv
 USER app
 WORKDIR /srv/backend
