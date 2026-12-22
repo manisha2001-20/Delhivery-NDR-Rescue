@@ -1,8 +1,9 @@
-import { Bot, CheckCircle2, Cloud, MessageCircle, UserRound, XCircle } from 'lucide-react'
+import { Bot, CheckCircle2, Cloud, MessageCircle, PhoneCall, UserRound, XCircle } from 'lucide-react'
 import type { TimelineItem } from '@/types'
 import { cn, dateTime, label } from '@/lib/format'
 
 function icon(e: TimelineItem) {
+  if (e.kind.startsWith('VOICE_')) return <PhoneCall className="size-3.5" />
   if (e.kind.startsWith('TMS_')) return <Cloud className="size-3.5" />
   if (e.kind === 'ACTION_REJECTED' || e.kind === 'ACTION_PENDING') return <XCircle className="size-3.5" />
   if (e.human) return <UserRound className="size-3.5" />

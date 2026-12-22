@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, CheckCheck, Clock, Hand, Lock, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
+import { ArrowLeft, Bot, BrainCircuit, CheckCheck, Clock, Hand, Lock, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, opsToken } from '@/lib/api'
 import type { ChatMessage, ConversationDetail, ConversationSummary, Paged } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, ModeBadge, OutcomeBadge, Pill, Select, Spinner, StateBadge } from '@/components/ui'
 import { Timeline } from '@/components/Timeline'
-import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, timeAgo } from '@/lib/format'
+import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL, timeAgo } from '@/lib/format'
 
 export default function Conversations() {
   const { id } = useParams()
@@ -23,8 +23,8 @@ export default function Conversations() {
   })
 
   return (
-    <div className="grid h-[calc(100vh-3rem)] min-h-[560px] gap-4 lg:grid-cols-[320px_1fr]">
-      <Card className="flex min-h-0 flex-col">
+    <div className="grid h-[calc(100dvh-6.5rem)] min-h-[520px] gap-4 lg:grid-cols-[320px_minmax(0,1fr)] md:h-[calc(100dvh-7rem)]">
+      <Card className={cn('min-h-0 min-w-0 flex-col', id ? 'hidden lg:flex' : 'flex')}>
         <div className="space-y-2 border-b border-line p-3">
           <div className="flex items-center justify-between">
             <h1 className="text-sm font-semibold">Conversations</h1>
@@ -68,7 +68,7 @@ export default function Conversations() {
         </div>
       </Card>
       {id ? <Thread id={id} /> : (
-        <Card className="grid place-items-center"><Empty title="Select a conversation" hint="The AI handles conversations on its own; take over any time to reply as the NDR desk." /></Card>
+        <Card className="hidden place-items-center lg:grid"><Empty title="Select a conversation" hint="The AI handles conversations on its own; take over any time to reply as the NDR desk." /></Card>
       )}
     </div>
   )
@@ -103,15 +103,18 @@ function Thread({ id }: { id: string }) {
   const silenced = c.shipment.opted_out || c.state === 'OPTED_OUT'
 
   return (
-    <div className="grid min-h-0 gap-4 xl:grid-cols-[1fr_340px]">
-      <Card className="flex min-h-0 flex-col overflow-hidden">
+    <div className="grid min-h-0 min-w-0 gap-4 overflow-y-auto xl:grid-cols-[minmax(0,1fr)_340px] xl:overflow-visible">
+      <Card className="flex min-h-[70dvh] min-w-0 flex-col overflow-hidden xl:min-h-0">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
-          <div className="min-w-0">
+          <div className="flex min-w-0 items-center gap-2">
+            <Link to="/conversations" className="rounded-md p-1 text-ink-2 hover:bg-canvas lg:hidden" aria-label="Back to conversations"><ArrowLeft className="size-4" /></Link>
+            <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="font-semibold">{c.shipment.customer}</span>
               {!c.pii_revealed && <Pill className="border-line bg-canvas text-ink-3"><Lock className="size-3" />masked</Pill>}
             </div>
             <div className="text-xs text-ink-3"><Link className="hover:underline" to={`/shipments/${c.shipment.awb}`}>{c.shipment.awb}</Link> · {c.shipment.brand} · {label(REASON_LABEL, c.shipment.reason_code)}</div>
+          </div>
           </div>
           <div className="flex items-center gap-2">
             <StateBadge state={c.state} />
@@ -176,8 +179,9 @@ function Bubble({ m }: { m: ChatMessage }) {
         <div className="mt-0.5 flex items-center justify-end gap-1.5 text-[10px] text-ink-3">
           {!out && m.intent && <span className="rounded bg-canvas px-1 font-mono">{m.intent}</span>}
           {dateTime(m.created_at)}
-          {out && <CheckCheck className="size-3 text-[#53bdeb]" />}
+          {out && <CheckCheck className="size-3 text-[#53bdeb]" aria-label="sent" />}
         </div>
+        {!out && m.decision && <Decision d={m.decision} />}
       </div>
     </div>
   )
@@ -199,7 +203,7 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
   const s = c.shipment
   return (
     <div className="space-y-4 p-4 text-sm">
-      <dl className="grid grid-cols-[100px_1fr] gap-x-3 gap-y-1.5">
+      <dl className="grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 [&_dd]:break-words">
         <dt className="text-ink-3">Outcome</dt><dd><OutcomeBadge outcome={c.outcome} /></dd>
         <dt className="text-ink-3">Language</dt><dd>{label(LANG_LABEL, c.language)}</dd>
         <dt className="text-ink-3">TMS status</dt><dd>{label({}, s.status)}</dd>
@@ -208,8 +212,8 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
         <dt className="text-ink-3">Items</dt><dd>{s.items?.map((i) => i.name).join(', ') || '—'}</dd>
         <dt className="text-ink-3">Courier said</dt><dd className="text-ink-2">{s.courier_remark}</dd>
         <dt className="text-ink-3">Reminders</dt><dd>{c.reminders_sent}</dd>
-        {c.handoff_reason && <><dt className="text-ink-3">Hand-off</dt><dd>{label({}, c.handoff_reason)}</dd></>}
-        {c.pending_action && <><dt className="text-ink-3">Proposed</dt><dd className="font-mono text-xs">{JSON.stringify(c.pending_action)}</dd></>}
+        {c.handoff_reason && <><dt className="text-ink-3">Last hand-off</dt><dd>{label({}, c.handoff_reason)}</dd></>}
+        {c.pending_action && <><dt className="text-ink-3">Awaiting yes</dt><dd>{describePending(c.pending_action)}</dd></>}
         <dt className="text-ink-3">Source</dt><dd>{c.source}</dd>
         <dt className="text-ink-3">Started</dt><dd>{dateTime(c.created_at)}</dd>
       </dl>
@@ -246,4 +250,35 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
       )}
     </div>
   )
+}
+
+function Decision({ d }: { d: NonNullable<ChatMessage['decision']> }) {
+  const ex = Object.entries(d.extracted_information || {})
+  return (
+    <details className="mt-1.5 border-t border-line pt-1 text-[11px] text-ink-2">
+      <summary className="flex min-w-0 cursor-pointer list-none items-center gap-1 select-none">
+        <BrainCircuit className="size-3 text-brand-700" aria-hidden />
+        <span className="font-medium whitespace-nowrap text-brand-700">AI decision</span>
+        <span className="truncate">· {d.action.replace(/_/g, ' ')} · {d.action_status.replace(/_/g, ' ')}</span>
+      </summary>
+      <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5">
+        <dt className="text-ink-3">Intent</dt><dd className="font-mono">{d.intent ?? '—'}{d.confidence != null && ` (${Math.round(d.confidence * 100)}%)`}</dd>
+        <dt className="text-ink-3">Read by</dt><dd>{d.understood_by === 'llm' ? 'LLM fallback (redacted text)' : 'rule parser'}</dd>
+        <dt className="text-ink-3">Confirm first</dt><dd>{d.requires_confirmation ? 'yes' : 'no'}</dd>
+        <dt className="text-ink-3">Next state</dt><dd>{label(STATE_LABEL, d.next_state)}</dd>
+        {ex.length > 0 && <><dt className="text-ink-3">Extracted</dt><dd className="break-words">{ex.map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(' · ')}</dd></>}
+        {d.reason && <><dt className="text-ink-3">Why</dt><dd className="break-words">{d.reason}</dd></>}
+      </dl>
+    </details>
+  )
+}
+
+function describePending(p: Record<string, string>) {
+  switch (p.type) {
+    case 'reattempt': return `Re-attempt on ${p.date}, ${p.slot}`
+    case 'address_update': return `New address: ${[p.line1, p.landmark && `near ${p.landmark}`, p.city, p.pincode].filter(Boolean).join(', ')}`
+    case 'prepaid': return 'Switch to online payment'
+    case 'rto': return 'Return to origin'
+    default: return label({}, p.type)
+  }
 }

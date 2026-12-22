@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { FlaskConical, Info } from 'lucide-react'
 import { toast } from 'sonner'
@@ -17,8 +17,8 @@ export default function Analytics() {
   const qc = useQueryClient()
   const cfg = useQuery({ queryKey: ['config'], queryFn: () => api.get<AppConfig>('/api/config') })
   const runs = useQuery({ queryKey: ['eval-runs'], queryFn: () => api.get<EvalRunSummary[]>('/api/eval/runs'), refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'running') ? 3000 : false) })
-  const [sel, setSel] = useState<number | null>(null)
-  useEffect(() => { if (sel === null && runs.data?.length) setSel(runs.data[0].id) }, [runs.data, sel])
+  const [picked, setSel] = useState<number | null>(null)
+  const sel = picked ?? runs.data?.[0]?.id ?? null
   const run = useQuery({
     queryKey: ['eval-run', sel],
     queryFn: () => api.get<RunDetail>(`/api/eval/runs/${sel}`),

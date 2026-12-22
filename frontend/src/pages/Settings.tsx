@@ -85,6 +85,7 @@ export default function SettingsPage() {
               <dt className="text-ink-3">Reminder / hand-off</dt><dd>{c.reminder_after_minutes} min / +{c.handoff_after_reminder_minutes} min</dd>
               <dt className="text-ink-3">Auto-contact new NDRs</dt><dd>{c.auto_contact_new_ndrs ? `Yes, every ${Math.round(c.sync_interval_seconds / 60)} min` : 'No'}</dd>
               <dt className="text-ink-3">Opt-out scope</dt><dd>{c.opt_out_scope}</dd>
+              <dt className="text-ink-3">Voice call (bonus)</dt><dd>{c.voice_provider === 'simulated' ? 'Simulated: call requests recorded, no telephony vendor' : 'Off (VOICE_PROVIDER=none)'}</dd>
               <dt className="text-ink-3">Escalation contact</dt><dd>{c.ops_contact}</dd>
             </dl>
           )}

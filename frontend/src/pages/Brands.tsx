@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Save } from 'lucide-react'
 import { toast } from 'sonner'
@@ -10,8 +10,8 @@ import { cn, label, LANG_LABEL, OUTCOME_LABEL } from '@/lib/format'
 export default function Brands() {
   const brands = useQuery({ queryKey: ['brands'], queryFn: () => api.get<Brand[]>('/api/brands') })
   const cfg = useQuery({ queryKey: ['config'], queryFn: () => api.get<AppConfig>('/api/config') })
-  const [sel, setSel] = useState<number | null>(null)
-  useEffect(() => { if (sel === null && brands.data?.length) setSel(brands.data[0].id) }, [brands.data, sel])
+  const [picked, setSel] = useState<number | null>(null)
+  const sel = picked ?? brands.data?.[0]?.id ?? null
   const brand = brands.data?.find((b) => b.id === sel)
 
   return (

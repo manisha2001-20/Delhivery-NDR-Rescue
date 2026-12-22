@@ -74,6 +74,19 @@ export type ChatMessage = {
   language: string | null
   intent: string | null
   nlu: Record<string, unknown> | null
+  decision?: {
+    intent: string | null
+    language: string
+    confidence: number | null
+    understood_by: string
+    action: string
+    action_status: string
+    requires_confirmation: boolean
+    extracted_information: Record<string, string | boolean>
+    next_state: string
+    reason: string
+    customer_reply: string | null
+  } | null
   created_at: string
 }
 
@@ -170,6 +183,7 @@ export type AppConfig = {
   languages: string[]
   states: string[]
   supported_actions: string[]
+  voice_provider?: string
 }
 
 export type EvalRunSummary = {

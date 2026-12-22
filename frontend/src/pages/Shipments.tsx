@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { Paged, ShipmentRow } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, ModeBadge, OutcomeBadge, PageHeader, Select, Spinner, StateBadge } from '@/components/ui'
-import { dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL } from '@/lib/format'
+import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL } from '@/lib/format'
 
 const FILTERS = ['reason', 'language', 'state', 'status', 'brand', 'source'] as const
 
@@ -59,26 +59,29 @@ export default function Shipments() {
             <option value="">Any TMS status</option>
             {['NDR', 'REATTEMPT_SCHEDULED', 'RTO_CONFIRMED'].map((s) => <option key={s} value={s}>{label({}, s)}</option>)}
           </Select>
+          {params.toString() && params.toString() !== `page=${page}` && (
+            <Button size="sm" variant="ghost" onClick={() => { setSearch(''); setParams(new URLSearchParams()) }}><X className="size-3.5" />Clear filters</Button>
+          )}
         </div>
         {q.isError ? <ErrorBox error={q.error} /> : !q.data ? <Spinner /> : !q.data.items.length ? (
           <Empty title="No shipments match" hint="Clear filters, or run a sync from Settings to pull open NDRs from the TMS." />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-xs text-ink-3">
-                <tr>{['AWB', 'Brand', 'Customer', 'Reason', 'Attempted', 'Lang', 'COD', 'TMS status', 'Conversation', 'Outcome'].map((h) => <th key={h} className="px-4 py-2.5 font-medium whitespace-nowrap">{h}</th>)}</tr>
+              <thead className="sticky top-0 z-10 bg-white text-left text-xs text-ink-3">
+                <tr>{['AWB', 'Brand', 'Customer', 'Reason', 'Attempted', 'Lang', 'COD', 'TMS status', 'Conversation', 'Outcome'].map((h, i) => <th key={h} scope="col" className={cn('px-4 py-2.5 font-medium whitespace-nowrap', [1, 2, 4, 5, 6, 7].includes(i) && 'hidden lg:table-cell')}>{h}</th>)}</tr>
               </thead>
               <tbody>
                 {q.data.items.map((s) => (
                   <tr key={s.awb + s.ndr_id} className="border-t border-line hover:bg-canvas">
                     <td className="px-4 py-2.5 font-medium whitespace-nowrap"><Link to={`/shipments/${s.awb}`} className="text-brand-700 hover:underline">{s.awb}</Link></td>
-                    <td className="px-4 py-2.5">{s.brand}</td>
-                    <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">{s.customer}{s.city && <span className="text-ink-3"> · {s.city}</span>}</td>
+                    <td className="hidden lg:table-cell px-4 py-2.5">{s.brand}</td>
+                    <td className="hidden lg:table-cell px-4 py-2.5 whitespace-nowrap text-ink-2">{s.customer}{s.city && <span className="text-ink-3"> · {s.city}</span>}</td>
                     <td className="px-4 py-2.5 whitespace-nowrap" title={s.courier_remark}>{label(REASON_LABEL, s.reason_code)}<span className="text-ink-3"> #{s.attempt_no}</span></td>
-                    <td className="px-4 py-2.5 whitespace-nowrap text-ink-2">{dateTime(s.attempted_at)}</td>
-                    <td className="px-4 py-2.5">{label(LANG_LABEL, s.language)}</td>
-                    <td className="px-4 py-2.5 tabular-nums">{s.payment_mode === 'COD' ? `₹${s.cod_amount}` : 'Prepaid'}</td>
-                    <td className="px-4 py-2.5 text-xs whitespace-nowrap text-ink-2">{label({}, s.shipment_status)}</td>
+                    <td className="hidden lg:table-cell px-4 py-2.5 whitespace-nowrap text-ink-2">{dateTime(s.attempted_at)}</td>
+                    <td className="hidden lg:table-cell px-4 py-2.5">{label(LANG_LABEL, s.language)}</td>
+                    <td className="hidden lg:table-cell px-4 py-2.5 tabular-nums">{s.payment_mode === 'COD' ? `₹${s.cod_amount}` : 'Prepaid'}</td>
+                    <td className="hidden lg:table-cell px-4 py-2.5 text-xs whitespace-nowrap text-ink-2">{label({}, s.shipment_status)}</td>
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-1.5">
                         {s.conversation_id ? <Link to={`/conversations/${s.conversation_id}`}><StateBadge state={s.state} /></Link> : <StateBadge state={s.state} />}

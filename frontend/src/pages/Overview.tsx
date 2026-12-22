@@ -46,7 +46,9 @@ export default function Overview() {
         }
       />
       {!m ? (
-        <Spinner />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5" aria-busy="true" aria-label="Loading metrics">
+          {Array.from({ length: 10 }).map((_, i) => <div key={i} className="h-[118px] animate-pulse rounded-xl border border-line bg-white" />)}
+        </div>
       ) : (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <Kpi label="NDR shipments" value={m.total_ndr.toLocaleString('en-IN')} icon={<PackageX className="size-4" />} hint={`${m.conversations.toLocaleString('en-IN')} conversations`} />
