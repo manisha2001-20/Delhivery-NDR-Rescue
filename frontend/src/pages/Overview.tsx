@@ -97,7 +97,7 @@ export default function Overview() {
             <g.icon className="size-5 shrink-0" aria-hidden />
             <div className="min-w-0">
               <div className="flex items-baseline gap-2"><span className="text-2xl font-semibold tabular-nums">{m ? (groups[g.key] || 0) : '…'}</span><span className="text-sm font-medium">{g.label}</span></div>
-              <div className="truncate text-xs opacity-80">{g.hint}</div>
+              <div className="truncate text-xs">{g.hint}</div>
             </div>
           </Link>
         ))}

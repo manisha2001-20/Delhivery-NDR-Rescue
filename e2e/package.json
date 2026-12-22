@@ -1,0 +1,14 @@
+{
+  "name": "ndr-rescue-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Browser workflow and accessibility checks against a running API and console",
+  "scripts": {
+    "workflows": "node workflows.mjs shots",
+    "a11y": "node a11y.mjs"
+  },
+  "dependencies": {
+    "axe-core": "4.14.1",
+    "playwright-core": "1.66.1"
+  }
+}

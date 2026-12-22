@@ -10,7 +10,7 @@
   --color-brand-900: #0e3d7e;
   --color-ink: #191919;
   --color-ink-2: #555b66;
-  --color-ink-3: #6b7280;
+  --color-ink-3: #646b77; /* ≥4.5:1 on white, canvas, brand-50 and warning tints */
   --color-line: #e6e8ec;
   --color-canvas: #f6f7f9;
 

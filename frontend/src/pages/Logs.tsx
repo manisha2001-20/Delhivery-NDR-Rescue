@@ -27,7 +27,7 @@ export default function Logs() {
       </div>
       <Card title="TMS calls" action={<label className="flex items-center gap-2 text-xs text-ink-2"><input type="checkbox" checked={errorsOnly} onChange={(e) => setErrorsOnly(e.target.checked)} />Errors only</label>}>
         {logs.isError ? <ErrorBox error={logs.error} /> : logs.isLoading ? <Spinner /> : !rows.length ? <Empty title="No API calls yet" /> : (
-          <div className="max-h-[65vh] overflow-auto scroll-thin">
+          <div className="max-h-[65vh] overflow-auto scroll-thin" tabIndex={0} role="region" aria-label="TMS API call log">
             <table className="w-full text-xs">
               <thead className="sticky top-0 bg-white text-left text-ink-3">
                 <tr>{['Time', 'Method', 'Path', 'Status', 'Attempt', 'Latency', 'Idempotency key', 'Error'].map((h) => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
