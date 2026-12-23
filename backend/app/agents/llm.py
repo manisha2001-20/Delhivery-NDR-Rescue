@@ -104,6 +104,10 @@ class AnthropicProvider:
             messages=[{"role": "user", "content": user}],
             output_config={"effort": self.effort, "format": {"type": "json_schema", "schema": INTENT_SCHEMA}},
         )
+        if STATUS["disabled"]:
+            if STATUS["recheck_at"] is None or time.monotonic() < STATUS["recheck_at"]:
+                return None
+            STATUS.update(disabled=None, recheck_at=None)  # credits may have been added: try once more
         if not BREAKER.allow():
             return None
         t0 = time.monotonic()
@@ -111,10 +115,27 @@ class AnthropicProvider:
             try:
                 resp = await self.client.beta.messages.create(
                     betas=["server-side-fallback-2026-07-01"], fallbacks="default", **kwargs)
-            except self._anthropic.BadRequestError:
+            except self._anthropic.BadRequestError as exc:
+                if _stop_reason(exc):
+                    raise
                 resp = await self.client.messages.create(**kwargs)  # fallbacks not available for this model
+        except self._anthropic.APIStatusError as exc:
+            reason = _stop_reason(exc)
+            if reason is None:
+                BREAKER.failure()
+                STATUS["last_error"] = type(exc).__name__
+                log.warning("LLM call failed: %s", type(exc).__name__)
+                return None
+            # These will not fix themselves on the next message: stop calling, say why in /api/health, and let
+            # the rules answer every message (the conversation never depends on the LLM). Credits can be topped
+            # up, so that one is retried after an hour; a rejected key or unknown model waits for a restart.
+            STATUS["disabled"], STATUS["last_error"] = reason, type(exc).__name__
+            STATUS["recheck_at"] = time.monotonic() + CREDIT_RECHECK_SECONDS if reason == "insufficient_credits" else None
+            log.error("LLM disabled: %s", reason)
+            return None
         except self._anthropic.APIError as exc:  # includes timeouts and connection errors
             BREAKER.failure()
+            STATUS["last_error"] = type(exc).__name__
             log.warning("LLM call failed: %s", type(exc).__name__)
             return None
         BREAKER.success()
@@ -169,6 +190,29 @@ BREAKER = CircuitBreaker()
 
 _provider: IntentProvider | None = None
 _injected: bool = False
+STATUS: dict = {"disabled": None, "last_error": None, "recheck_at": None}
+# disabled: api_key_rejected | permission_denied | model_not_found | insufficient_credits
+CREDIT_RECHECK_SECONDS = 3600
+
+
+def _stop_reason(exc) -> str | None:
+    """Errors that every following request would repeat, or None for a temporary one."""
+    name = type(exc).__name__
+    if name == "AuthenticationError":
+        return "api_key_rejected"
+    if name == "PermissionDeniedError":
+        return "permission_denied"
+    if name == "NotFoundError":
+        return "model_not_found"
+    if name == "PaymentRequiredError":
+        return "insufficient_credits"
+    if name == "BadRequestError":
+        body = getattr(exc, "body", None)
+        err = body.get("error", {}) if isinstance(body, dict) else {}
+        text = f"{err.get('type', '')} {err.get('message', '')} {exc}".lower()
+        if "credit balance" in text or "billing" in text:
+            return "insufficient_credits"
+    return None
 
 
 def get_provider() -> IntentProvider | None:
@@ -195,6 +239,7 @@ def set_provider(provider: IntentProvider | None) -> None:
 def reset_provider() -> None:
     global _provider, _injected
     _provider, _injected = None, False
+    STATUS.update(disabled=None, last_error=None, recheck_at=None)
 
 
 def cost_usd(input_tokens: int, output_tokens: int) -> float:

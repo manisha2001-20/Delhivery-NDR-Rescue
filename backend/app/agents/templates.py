@@ -254,6 +254,12 @@ T: dict[str, dict[str, str]] = {
         "hi": "मैं यहाँ केवल आपकी {brand} डिलीवरी में मदद कर सकता हूँ। {question}",
         "ta": "இங்கே உங்கள் {brand} டெலிவரிக்கு மட்டுமே உதவ முடியும். {question}",
     },
+    "redirect_options": {
+        "en": "Whenever you're ready, I can arrange another delivery, correct your address, set up online payment or return the order.",
+        "hinglish": "Jab aap chahein, main dobara delivery, address badalne, online payment ya order wapas karne mein madad kar sakta hoon.",
+        "hi": "जब आप चाहें, मैं दोबारा डिलीवरी, पता बदलने, ऑनलाइन भुगतान या ऑर्डर वापस करने में मदद कर सकता हूँ।",
+        "ta": "நீங்கள் விரும்பும்போது மீண்டும் டெலிவரி, முகவரி மாற்றம், ஆன்லைன் கட்டணம் அல்லது ஆர்டரை திருப்பி அனுப்புதல் ஆகியவற்றில் உதவுகிறேன்.",
+    },
     "clarify": {
         "en": "Sorry, I didn't quite get that. {question}",
         "hinglish": "Maaf kijiye, samajh nahi aaya. {question}",

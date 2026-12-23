@@ -13,7 +13,10 @@ import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 
+from app.agents import intent_ideas as ideas
+from app.agents import intent_patterns as ip
 from app.agents.dates import next_weekday, today_ist
+from app.agents.spelling import standardise
 
 DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 TAMIL = re.compile(r"[\u0B80-\u0BFF]")
@@ -23,7 +26,8 @@ HINGLISH_MARKERS = {
     "dopahar", "bhej", "bhejo", "karo", "kar", "kya", "kyun", "mein", "main", "tha", "thi", "ghar",
     "chahiye", "theek", "thik", "sahi", "galat", "aaj", "jao", "do", "lunga", "loonga", "toh", "pehle",
     "phir", "ho", "tum", "log", "mat", "bhaiya", "ji", "accha", "acha", "batao", "kaun", "paisa", "wapas",
-    "abhi", "karta", "sakta", "pata", "ka", "ki", "ke", "paas", "band", "bekaar", "pagal", "baar", "dimaag",
+    "mujhe", "maine", "mera", "meri", "mere", "se", "ne", "baat", "karni", "karna", "kisi", "koi", "aur", "kiya", "paise",
+    "nhi", "hoon", "yeh", "baad", "dunga", "pagar", "tankhwah", "hoga", "hogi", "baarish", "barish", "abhi", "karta", "sakta", "pata", "ka", "ki", "ke", "paas", "band", "bekaar", "pagal", "baar", "dimaag",
 }
 
 CITIES = {
@@ -34,7 +38,8 @@ CITIES = {
 
 
 def _norm(text: str) -> str:
-    return unicodedata.normalize("NFC", text or "").strip()
+    # phone keyboards type a curly apostrophe: "don’t message me" must read like "don't message me"
+    return unicodedata.normalize("NFC", text or "").replace("\u2019", "'").replace("\u2018", "'").strip()
 
 
 def _has(text_l: str, words: list[str]) -> bool:
@@ -50,6 +55,8 @@ def _positions(text_l: str, words: list[str]) -> list[int]:
         elif DEVANAGARI.search(w):
             # leading boundary ("कल" not in "निकल"); short words need both ("जी" not in "जीता")
             pattern = rf"(?<![\u0900-\u097F]){re.escape(w)}" + (r"(?![\u0900-\u097F])" if len(w) <= 2 else "")
+        elif w == "ரத்து":  # "cancel" is also the middle of நேரத்துக்கு, "at the time"
+            pattern = r"(?<![\u0B80-\u0BFF])ரத்து"
         else:
             pattern = re.escape(w)  # Tamil is agglutinative: match stems as substrings
         out += [m.start() for m in re.finditer(pattern, text_l)]
@@ -93,17 +100,17 @@ ABUSE = [
     "pagal", "bekaar", "bekar", "bakwas", "dimaag mat khao", "dimag mat khao", "ullu", "kamina", "chup",
     "gadha", "bewakoof log", "tum log bekaar", "pareshan mat",
     "बेकार", "पागल", "बकवास", "परेशान मत", "बेवकूफ", "कमीने", "चुप",
-    "பயனற்ற", "தொல்லை", "முட்டாள்", "மோசமான", "கேவலம்",
+    "முட்டாளுங்க", "முட்டாள்கள்", "முட்டாளா", "அறிவு கெட்ட", "அறிவுகெட்ட", "பொறுக்கி", "dimaag kharab hai", "dimag kharab hai", "दिमाग खराब है", "நாய்களா", "கேவலமா", "மோசமா", "அறிவில்ல", "மூளை இல்ல", "அறிவே இல்ல", "வேஸ்ட் சர்வீஸ்", "waste service", "ghatiya", "घटिया", "third class", "பயனற்ற", "தொல்லை", "முட்டாள்", "மோசமான", "கேவலம்",
 ]
 DISCOUNT = [
     "discount", "% off", "percent off", "cashback", "free delivery", "free shipping", "coupon",
     "chhoot", "chhut", "chut do", "kam karo", "sasta", "muft", "free mein", "छूट", "डिस्काउंट", "मुफ्त",
     "தள்ளுபடி", "டிஸ்கவுண்ட்", "இலவச",
 ]
-REFUND = ["refund", "money back", "paisa wapas", "paise wapas", "पैसे वापस", "रिफंड", "பணத்தை திருப்பி", "ரீஃபண்ட்"]
+REFUND = ["refund", "money back", "paisa wapas", "paise wapas", "पैसे वापस", "रिफंड", "பணத்தை திருப்பி", "பணம் திரும்ப", "காச திருப்பி", "காசை திருப்பி", "பணம் திருப்பி", "பைசா வாபஸ்", "पैसा वापस", "paisa waapas", "paise wapis", "ரீஃபண்ட்"]
 NOT_ORDERED = [
     "never ordered", "didn't order", "did not order", "not ordered", "haven't ordered", "no order",
-    "order hi nahi", "order nahi kiya", "maine order nahi", "ऑर्डर नहीं किया", "ऑर्डर नहीं", "आर्डर नहीं",
+    "order hi nahi", "order nahi kiya", "maine order nahi", "ऑर्डर नहीं किया",  # not a bare "ऑर्डर नहीं": "ऑर्डर नहीं मिला" = not received
     "ஆர்டர் செய்யவில்லை", "ஆர்டர் பண்ணல",
 ]
 REFUSE = [
@@ -115,26 +122,27 @@ REFUSE = [
 PREPAID = [
     "online", "upi", "pay now", "payment link", "pay link", "prepaid", "card", "gpay", "google pay", "phonepe",
     "paytm", "net banking", "pay online", "pay kar", "pay karta", "link bhej", "ऑनलाइन", "भुगतान", "यूपीआई",
-    "पेमेंट लिंक", "ஆன்லைன", "செலுத்த", "யுபிஐ", "லிங்க்",
+    "पेमेंट लिंक", "ஆன்லைன", "செலுத்த", "யுபிஐ", "லிங்க்", "ஜிபே", "ஜீபே", "கூகுள் பே", "போன்பே", "ஃபோன்பே", "பேடிஎம்",
 ]
 NO_CASH = [
     "no cash", "not have cash", "didn't have cash", "did not have cash", "don't have cash", "cash nahi",
     "paise nahi", "paisa nahi", "नकद नहीं", "पैसे नहीं", "कैश नहीं", "பணம் இல்லை", "காசு இல்லை",
 ]
 HUMAN = [
-    "human", "real person", "agent", "customer care", "talk to someone", "call me", "manager", "executive",
+    "human", "real person", "phone karwa", "phone karwao", "phone karwaiye", "phone karwa do", "call karwa", "call karwao", "call karwaiye", "फोन करवा", "फ़ोन करवा", "कॉल करवा", "साहब से बात", "sahab se baat", "senior", "सीनियर", "ஆபீசர்", "மேனேஜர்", "போன் பண்ண சொல்லு", "கால் பண்ண சொல்லு", "agent", "customer care", "talk to someone", "call me", "manager", "executive",
     "insaan", "kisi se baat", "call karo", "किसी से बात", "कॉल करो", "மனிதர்", "அழையுங்கள்",
 ]
 ADDRESS_WORDS = [
     "address", "flat", "house", "plot", "landmark", "near", "ke paas", "ke pass", "sector", "lane", "street",
     "road", "nagar", "colony", "apartment", "apartments", "floor", "block", "pincode", "pin code", "pin",
-    "पता", "पिनकोड", "के पास", "मकान", "முகவரி", "பின்கோடு", "அருகில்", "வீடு",
+    "पता", "पिनकोड", "के पास", "मकान", "முகவரி", "பின்கோடு", "அருகில்", "வீடு", "அபார்ட்மெண்ட்", "மாடி", "தெரு", "நகர்",
+    "अपार्टमेंट", "मंज़िल", "मंजिल", "कॉलोनी",
 ]
 DELIVERY_CUES = [
     "deliver", "delivery", "come", "bring", "send", "drop", "available", "works", "work", "fine", "ok", "okay",
-    "please", "want it", "need it", "reattempt", "re-attempt", "again", "bhej", "aa jao", "aana", "aao",
-    "de do", "de jao", "chalega", "theek hai", "thik hai", "chahiye", "ghar pe", "ghar par", "rahunga",
-    "भेज", "आ जा", "आइए", "चाहिए", "ठीक", "डिलीवरी", "வாருங்கள்", "அனுப்புங்கள்", "வேண்டும்", "கொண்டு",
+    "please", "want it", "need it", "reattempt", "re-attempt", "again", "bhej", "aa sakte", "aa sakta", "aa sakti", "आ सकते", "आ सकता", "வர முடியுமா", "வரலாம்", "வந்துடுங்க", "அனுப்பு", "கொடு", "குடு", "வாங்க", "வரட்டும்", "de jana", "de jaana", "de dena", "dena", "देना", "दे जा", "laana", "drop", "bhejna", "bhejiye", "bhejo", "laana", "भेजना", "भेजिए", "aa jao", "aana", "aao", "le aana", "le aao",
+    "de do", "de jao", "chalega", "theek hai", "thik hai", "chahiye", "milunga", "milungi", "milenge", "chance", "ghar pe", "ghar par", "rahunga",
+    "भेज", "ले आ", "आ जा", "मिलूँगा", "मिलूंगा", "मिलूँगी", "मिलूंगी", "पहुँचा", "पहुंचा", "दे देना", "दे जाना", "आइए", "चाहिए", "ठीक", "डिलीवरी", "வாருங்கள்", "அனுப்புங்கள்", "வேண்டும்", "கொண்டு", "குடுங்க", "கொடுங்க", "குடுத்து", "கொடுத்து",
     "டெலிவரி", "சரி",
 ]
 YES = [
@@ -151,7 +159,7 @@ OFF_TOPIC = [
     "phone batao", "accha phone", "good phone", "मैच", "मौसम", "फिल्म", "மேட்ச்", "படம்", "வானிலை",
 ]
 
-DAY_AFTER = ["day after tomorrow", "overmorrow", "parso", "parson", "parsoon", "parsu", "परसों", "परसो",
+DAY_AFTER = ["day after tomorrow", "day after will", "day after is", "day after works", "day after please", "day after pls", "the day after", "overmorrow", "parso", "parson", "parsoon", "parsu", "परसों", "परसो",
              "நாளை மறுநாள்", "நாளைமறுநாள்", "மறுநாள்"]
 TOMORROW = ["tomorrow", "tmrw", "tmr", "tomorow", "kal", "कल", "நாளை"]
 TODAY = ["today", "tonight", "aaj", "आज", "இன்று", "இன்னைக்கு"]
@@ -159,7 +167,7 @@ WEEKDAYS = {
     0: ["monday", "mon", "somvar", "सोमवार", "திங்கள்"],
     1: ["tuesday", "tue", "tues", "mangalvar", "mangalwar", "मंगलवार", "செவ்வாய்"],
     2: ["wednesday", "wed", "budhvar", "budhwar", "बुधवार", "புதன்"],
-    3: ["thursday", "thu", "thurs", "guruvar", "guruwar", "गुरुवार", "வியாழன்"],
+    3: ["thursday", "thu", "thurs", "guruvar", "guruwar", "गुरुवार", "வியாழன்", "வியாழக்கிழமை"],
     4: ["friday", "fri", "shukravar", "shukrawar", "शुक्रवार", "வெள்ளி"],
     5: ["saturday", "sat", "shanivar", "shaniwar", "शनिवार", "சனி"],
     6: ["sunday", "ravivar", "raviwar", "itwar", "रविवार", "ஞாயிறு"],  # bare "sun": see SUN_ABBREV
@@ -168,12 +176,15 @@ SUN_ABBREV = re.compile(r"\b(?:on|this|next|coming)\s+sun\b\.?|\bsun\b\.?(?=\s+(
 MONTHS = {m: i + 1 for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
 SLOT_WORDS = {
-    "morning": ["morning", "subah", "subha", "savere", "सुबह", "सवेरे", "காலை"],
-    "afternoon": ["afternoon", "noon", "lunch", "dopahar", "dopehar", "dupahar", "दोपहर", "மதியம்"],
-    "evening": ["evening", "tonight", "shaam", "sham", "after office", "शाम", "மாலை", "சாயங்காலம்"],
+    "morning": ["morning", "forenoon", "subah", "subha", "savere", "सुबह", "सवेरे", "காலை"],
+    "afternoon": ["afternoon", "noon", "lunch", "dopahar", "dopehar", "dupahar", "दोपहर", "மதியம்", "மதியத்து"],
+    "evening": ["evening", "tonight", "shaam", "sham", "after office", "शाम", "மாலை", "சாயங்காலம்", "சாயந்தரம்", "சாயந்திரம்"],
 }
 NIGHT_WORDS = ["night", "raat", "रात", "இரவு", "midnight"]
 
+_DAY = (r"(?:day\s+after(?:\s+tomorrow)?|tomorrow|today|(?:mon|tues|wednes|thurs|fri|satur|sun)day|kal|parso|aaj|(?:som|mangal|budh|guru|shukra|shani|ravi)[vw]ar"
+        r"|कल|परसों|आज|(?:सोम|मंगल|बुध|गुरु|शुक्र|शनि|रवि)वार|(?:நாளை\s*மறுநாள்|நாளை|இன்னைக்கு|மறுநாள்|திங்கள்|செவ்வாய்|புதன்|வியாழன்|வெள்ளி|சனி)(?:க்கிழமை)?(?:க்கு)?)")
+EITHER_DAY = re.compile(rf"(?<!\S)({_DAY})\s*,?\s+(?:or\s+(?:the\s+|on\s+)?|ya\s+(?:phir\s+)?|या\s+(?:फिर\s+)?|இல்லன்னா\s+|அல்லது\s+|இல்லேன்னா\s+)({_DAY})(?=[\s,.!?।]|$)")
 PIN_CUE = re.compile(r"(?<![a-z])(?:pin\s*code|pincode|pin|पिनकोड|पिन\s*कोड|पिन|பின்கோடு|பின்\s*கோடு)\s*(?:is|hai|है)?\s*[:\-]?\s*(\d+)",
                      re.I)
 LANDMARK_PRE = re.compile(r"^(?:near(?:\s+to)?|landmark(?:\s+is)?|opp(?:osite)?\.?|behind|next\s+to|beside)\s*[:\-]?\s+(.+)$",
@@ -210,6 +221,13 @@ class Understanding:
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+NUMBER_WORDS = {"1": 1, "one": 1, "ek": 1, "एक": 1, "ஒரு": 1, "two": 2, "three": 3, "four": 4, "five": 5, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5, "दो": 2, "तीन": 3, "चार": 4, "पाँच": 5, "पांच": 5,
+                "ரெண்டு": 2, "இரண்டு": 2, "மூணு": 3, "மூன்று": 3, "நாலு": 4, "நான்கு": 4, "அஞ்சு": 5, "ஐந்து": 5}
+_N = "([1-9]|" + "|".join(NUMBER_WORDS) + ")"
+IN_N_DAYS = re.compile(rf"(?<!\S){_N}\s+(?:days?\s+(?:from\s+(?:now|today)|later|time)|din\s+(?:ke\s+)?baad|दिन\s+(?:के\s+)?बाद|நாள்\s+(?:கழிச்சு|கழித்து|பிறகு))"
+                       rf"|\b(?:in|after)\s+{_N}\s+days?\b(?!\s+of)")
 
 
 def parse_day(text_l: str, today: date) -> tuple[date | None, int | None]:
@@ -249,6 +267,9 @@ def parse_day(text_l: str, today: date) -> tuple[date | None, int | None]:
             found.append((m.start(), d, None))
         except ValueError:
             pass
+    for m in IN_N_DAYS.finditer(text_l):
+        w = next(g for g in m.groups() if g)
+        found.append((m.start(), today + timedelta(days=int(w) if w.isdigit() else NUMBER_WORDS[w]), None))
     if not found:
         return None, None
     found.sort(key=lambda x: x[0])
@@ -258,16 +279,19 @@ def parse_day(text_l: str, today: date) -> tuple[date | None, int | None]:
     return d, wd
 
 
+COME = re.compile(r"\b(?:send|come|bring|deliver|drop|bhej\w*|aana|aa\s+j\w+|le\s+aa\w*)\b|भेज|ले\s+आ|आ\s+जा|आना(?![\u0900-\u097F])|கொண்டு|வாங்க|அனுப்பு|குடுங்க")
+
+
 def parse_slot(text_l: str) -> tuple[str | None, bool]:
     hits = []
     for slot, words in SLOT_WORDS.items():
         hits += [(p, slot) for p in _positions(text_l, words)]
-    for m in re.finditer(r"(?<!\d)(\d{1,2})(?::\d{2})?\s*(am|pm|baje|बजे)", text_l):
+    for m in re.finditer(r"(?<!\d)(\d{1,2})(?::\d{2})?\s*(am|pm|baje|बजे|(?:ish|\s*o\s?'?\s?clock))", text_l):
         h = int(m[1])
         if m[2] == "pm" and h < 12:
             h += 12
-        if m[2] in ("baje", "बजे") and h < 8:
-            h += 12
+        if m[2] not in ("am", "pm") and (h < 8 or (h < 12 and _has(text_l, NIGHT_WORDS + SLOT_WORDS["evening"]))):
+            h += 12  # "8 baje raat ko" is not the morning
         slot = "morning" if 7 <= h < 12 else "afternoon" if 12 <= h < 16 else "evening" if 16 <= h < 21 else None
         if slot:
             hits.append((m.start(), slot))
@@ -287,6 +311,18 @@ def _strip_preamble(seg: str) -> str:
     seg = seg[cut:]
     seg = PREAMBLE.sub("", seg, count=1) if not re.match(r"^\s*\d", seg) else seg
     return seg.strip(" .-")
+
+
+_NUMBERED = re.compile(r"\b(?:flat|house|plot|door|block|sector|h\.?\s?no|no)\.?\s*(?:no\.?\s*|number\s*)?[a-z]?-?\d|\b\d+[a-z]?\s*,|\d+\s*/\s*\d+|(?:मकान|फ्लैट|प्लॉट|घर)\s+(?:नंबर\s+)?\S*\d")
+_CORRECTION = re.compile(r"\b(?:address|pata|landmark|pin\s?code|shifted|moved|near|opposite|behind|wrong)\b|\bke\s+paa?s\b|पता|पिनकोड|के\s+(?:पास|सामने|पीछे)|முகவரி|அட்ரஸ்|பின்கோடு|அருகில்|பக்கத்துல|எதிர")
+_WEAK_WORDS = {"house", "near", "road", "lane", "floor", "block", "pin", "ke paas", "ke pass", "के पास", "मकान", "வீடு", "மாடி", "मंज़िल", "मंजिल"}
+
+
+def _address_evidence(t: str, digit_runs: list[str]) -> int:
+    """One address word can be part of a story ("the rider did not climb to the 9th floor"). Details make it an address."""
+    strong = sum(_has(t, [w]) for w in ADDRESS_WORDS if w not in _WEAK_WORDS)
+    weak = sum(_has(t, [w]) for w in _WEAK_WORDS)
+    return min(strong, 2) + (weak > 1) + bool(_NUMBERED.search(t)) + bool(_CORRECTION.search(t)) + 2 * bool([r for r in digit_runs if len(r) >= 5])
 
 
 def parse_address(text: str, known_city: str | None = None) -> AddressParse:
@@ -333,45 +369,77 @@ def parse_address(text: str, known_city: str | None = None) -> AddressParse:
 def classify(text: str, *, today: date | None = None, conversation_language: str = "en",
              known_city: str | None = None) -> Understanding:
     raw = _norm(text)
-    t = raw.lower()
+    t = standardise(raw.lower())
     today = today or today_ist()
     lang = detect_language(raw, conversation_language)
+    if lang == "en" and detect_language(t, conversation_language) == "hinglish":
+        lang = "hinglish"  # "bhai pese ni h": Hinglish once the chat spelling is resolved
     u = Understanding(language=lang, intent="unclear")
     flags = u.flags
 
-    if STOP_EXACT.match(raw) or _has(t, STOP_PHRASES):
+    if STOP_EXACT.match(raw) or _has(t, STOP_PHRASES) or ip.stop_messages(t) or ideas.ends_messages(t):
         flags.append("stop")
-    if _has(t, ABUSE):
+    if _has(t, ABUSE) and not ideas.ASKS_IF_FRAUD.search(t):
         flags.append("abuse")
-    if _has(t, DISCOUNT):
+    if (_has(t, DISCOUNT) and not (ideas.LAST_STATED.search(t) and ideas.refuses(t))) or ideas.LOWER_PRICE.search(t):
         flags.append("discount")
     if _has(t, REFUND):
         flags.append("refund")
-    if _has(t, NOT_ORDERED):
+    if _has(t, NOT_ORDERED) or ip.not_ordered(t):
         flags.append("not_ordered")
-    if _has(t, REFUSE) and not _has(t, STOP_PHRASES):
+    either_day = EITHER_DAY.search(t)
+    if either_day:
+        t = EITHER_DAY.sub(r"\1 , \2", t)
+    not_today = ip.NOT_TODAY.search(t)
+    if not_today:  # "aaj mat bhejo": neither a day to book nor a refusal of the parcel
+        t = ip.NOT_TODAY.sub(" ", t)
+    not_that = ideas.NOT_THAT.search(t)
+    keep = ip.keeps_order(t) or bool(ideas.NO_RETURN.search(t)) or bool(ideas.LEADING_NO.search(t) and ip.wants_it(t))
+    wish = ideas.OTHER_THING_UNWANTED.sub(" ", t)
+    if (_has(wish, REFUSE) or ip.not_needed(wish) or ideas.refuses(wish)) and not _has(t, STOP_PHRASES) and not keep and not not_that:
         flags.append("refuse")
-    if _has(t, PREPAID):
+    if "abuse" in flags and "refuse" in flags and ideas.PRODUCT_IS_BAD.search(t) and not ideas.AT_THE_COMPANY.search(t) and not _has(ideas.PRODUCT_IS_BAD.sub(" ", t), ABUSE):
+        flags.remove("abuse")
+    if (_has(t, PREPAID) or ideas.PAYS_BY_PHONE.search(t)) and ip.wants_online(t) and not ideas.rejects_online(t):
         flags.append("prepaid")
-    if _has(t, NO_CASH):
+    if (_has(t, NO_CASH) or ip.cannot_pay(t) or ideas.SHORT_OF_MONEY.search(t)) and not ideas.CHARGE_WORRY.search(t) and not ideas.MONEY_IS_FINE.search(t):
         flags.append("no_cash")
-    if _has(t, HUMAN):
+    human_request = ip.asks_for_human(t) or ideas.wants_person(t, ip.declines_to_talk(t))
+    if human_request or (_has(t, HUMAN) and not ip.declines_to_talk(t)):
         flags.append("human")
-    if _has(t, OFF_TOPIC):
+    off_topic_question = ip.off_topic_question(t) or bool(ideas.OTHER_BUSINESS.search(t) and ideas.ASKS.search(t) and not ideas.OUR_PARCEL.search(t)
+                                                                 and not parse_slot(t)[0])  # "at a movie, can we do tomorrow evening?"
+    if off_topic_question or _has(t, OFF_TOPIC):
         flags.append("off_topic")
 
     d, wd = parse_day(t, today)
-    slot, night = parse_slot(t)
+    said = ideas.RULED_OUT.sub(" ", ip.without_greeting(t))
+    slot, night = parse_slot(said)
+    visits = [x for x in (parse_slot(part)[0] for part in re.split(r"[,.!?;।]+", said) if COME.search(part)) if x]
+    if slot and len(set(visits)) == 1:
+        slot = visits[0]  # "send it tomorrow afternoon, in the morning I am at the hospital"
+    if either_day:
+        d = None  # the agent asks which of the two
+        flags.append("other_day")
     if d:
         u.date, u.day_offset, u.weekday_requested = d.isoformat(), (d - today).days, wd
+    if ideas.BEFORE_LUNCH.search(t):
+        slot = "morning"
+    if not slot and not night and ideas.EVENING_HOUR.search(t):
+        slot = "evening"
+    if ideas.LATER_ANSWER.search(t) and not _has(t, DELIVERY_CUES):
+        d = slot = None  # "I'll confirm by evening" is about the answer, not the delivery
+        u.date = u.day_offset = u.weekday_requested = None
     u.slot, u.night_requested = slot, night
 
     digit_runs = re.findall(r"(?<![\d-])\d{4,7}(?!\d)", raw)
-    looks_address = _has(t, ADDRESS_WORDS) and ("," in raw or bool(digit_runs))
+    where = ideas.HOUSE_SHUT.sub(" ", ip.DONT_KNOW.sub(" ", t))
+    story = bool(d or slot or ideas.SHORT_OF_MONEY.search(t) or ideas.PAYS_BY_PHONE.search(t) or ideas.off_topic(t))
+    looks_address = _has(where, ADDRESS_WORDS) and ("," in raw or bool(digit_runs)) and _address_evidence(where, digit_runs) >= (2 if story else 0)
     if looks_address:
         u.address = parse_address(raw, known_city)
         flags.append("address")
-    elif _has(t, ["address", "pata", "पता", "முகவரி", "house no", "house number", "ghar ka number", "landmark"]):
+    elif _has(where, ["address", "pata", "पता", "முகவரி", "house no", "house number", "ghar ka number", "landmark"]) or ideas.HOUSE_NUMBER.search(where) or ideas.DIRECTIONS.search(where) or ideas.NEW_HOME.search(where):
         flags.append("address")  # "The address is wrong": an address intent with no details yet
         if len(digit_runs) == 1:
             u.bare_pincode = digit_runs[0]
@@ -380,14 +448,22 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
         flags.append("pincode")
 
     words = re.findall(r"[a-z\u0900-\u097F\u0B80-\u0BFF]+", t)
-    if _has(t, YES):
+    if (_has(t, YES) or ip.agrees(t)) and ip.consents(t):
         flags.append("yes")
+        if ip.explicit_consent(t):
+            flags.append("consent")
     # a short negation only; "Cash nahi tha" is not a "no"
     if _has(t, NO) and len(words) <= 4 and "yes" not in flags:
         flags.append("no")
     has_date_or_slot = bool(d or slot or night)
-    if has_date_or_slot and (slot or night or _has(t, DELIVERY_CUES)):
+    if has_date_or_slot and (slot or night or _has(t, DELIVERY_CUES) or ip.AT_HOME.search(t) or ideas.COME_AGAIN.search(t) or ideas.TRY.search(t)):
         flags.append("schedule")
+    if not_today or ip.other_day(t) or ideas.NEXT_DAY.search(t):
+        flags.append("other_day")
+    if ideas.COME_AGAIN.search(t):
+        flags.append("again")
+    if not flags and (not_that or ideas.LEADING_NO.search(t)):
+        flags.append("no")
 
     # ------------------------------------------------------- primary intent
     if "stop" in flags:
@@ -396,23 +472,39 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
         u.intent = "abuse"
     elif "discount" in flags or "refund" in flags:
         u.intent = "no_promise"
+    elif human_request:  # before the rest: "I don't want a bot, get me a person" is not a refusal of the parcel
+        u.intent = "human"
     elif "not_ordered" in flags or "refuse" in flags:
         u.intent = "refuse"
+    elif off_topic_question:  # "will it rain tomorrow morning?" names a day and a slot but books nothing
+        u.intent = "off_topic"
     elif "address" in flags:
         u.intent = "address"
     elif "prepaid" in flags:
         u.intent = "prepaid"
-    elif "schedule" in flags:
+    elif "schedule" in flags or "other_day" in flags or "again" in flags:
         u.intent = "reattempt"
+    elif keep or ideas.HOLD_IT.search(t):
+        u.intent = "keep_order"
     elif "human" in flags:
         u.intent = "human"
     elif "pincode" in flags:
         u.intent = "pincode"
     elif "no_cash" in flags:
         u.intent = "no_cash"
+    elif ideas.NO_USE_NOW.search(t):
+        u.intent = "refuse"
+    elif ideas.off_topic(t):
+        u.intent = "off_topic"
+    elif ideas.INSULT.search(t) and not ideas.ASKS_IF_FRAUD.search(t):
+        u.intent = "abuse"
     elif "yes" in flags and len(words) <= 6:
         u.intent = "yes"
-    elif "no" in flags:
+    elif ip.wants_it(t) and "yes" not in flags and ip.UNDECIDED.search(t) and not ideas.LEADING_NO.search(t):
+        u.intent, u.confidence = "unclear", 0.3  # "let me ask my husband if we still need it"
+    elif ip.wants_it(t) and "yes" not in flags:  # "no, I want it"
+        u.intent = "keep_order"
+    elif ("no" in flags or ("yes" not in flags and ideas.rejects_online(t))) and not ideas.NOT_A_NO.search(t):
         u.intent = "no"
     elif "off_topic" in flags:
         u.intent = "off_topic"

@@ -22,6 +22,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Protocol
 
+from app.agents import intent_patterns as ip
+from app.agents.clauses import picks
+from app.agents.consent import answer
 from app.agents import templates as tpl
 from app.agents.dates import SLOTS, allowed_dates, today_ist, validate_reattempt
 from app.agents.llm import IntentProvider
@@ -138,6 +141,7 @@ class NdrAgent:
         if reason == "ADDRESS_ISSUE":
             return self._r("q_address", lang)
         if reason == "COD_NOT_READY":
+            ctx["offered_choice"] = True
             return self._r("q_cod", lang)
         return self._r("q_general", lang)
 
@@ -264,8 +268,16 @@ class NdrAgent:
         # 3. pending confirmation
         if state == AWAITING_CONFIRMATION and ctx.get("pending"):
             pending = ctx["pending"]
-            if intent == "yes":
+            # Consent is a message that agrees and says nothing else. A yes that repeats the proposed action
+            # ("yes, cancel it", "yes, send the link") counts; a yes with anything left over is asked again.
+            # It must also fit the proposal: "ok, send it" does not confirm a return.
+            # A remark may go with it if it supports the proposal ("yes, I'll be home"), see consent.py.
+            # What the message was otherwise read as must not contradict it.
+            intent = answer(getattr(self, "_last_text", "") or "", u, pending["type"], pending, self.today)
+            if intent == "consent":
                 return await self._execute_pending(ctx, lang)
+            if intent == "keep_order" and pending["type"] != "rto":
+                intent = "unclear"  # they want the parcel, and a delivery is already proposed: ask to confirm it
             if intent == "no":
                 ctx.pop("pending", None)
                 return TurnResult(replies=[self._r("what_to_change", lang)], state=WAITING,
@@ -273,6 +285,9 @@ class NdrAgent:
             if pending["type"] == "address_update" and intent in ("pincode", "address"):
                 return await self._address_flow(u, ctx, lang)
             if pending["type"] == "reattempt" and intent == "reattempt":
+                if "other_day" in u.flags and not u.date:
+                    ctx["sched"].pop("date", None)
+                    ctx.pop("pending", None)
                 return self._schedule_flow(u, ctx, lang)
             if pending["type"] == "rto" and intent == "reattempt":
                 ctx.pop("pending", None)
@@ -290,12 +305,28 @@ class NdrAgent:
             u.address.landmark = None
             return await self._address_flow(u, ctx, lang)
 
+        # 3c. "the second one" only means something right after the agent offered: pay online, or another day
+        offered = ctx.pop("offered_choice", False)
+        said = (getattr(self, "_last_text", "") or "").lower()
+        pick = (ip.picks(said) or picks(said)) if offered else None
+        if pick == 1:
+            return self._prepaid_flow(ctx, lang)
+        if pick == 2:
+            return self._schedule_flow(Understanding(language=lang, intent="reattempt"), ctx, lang)
+
         # 4. general intents
+        if intent == "keep_order":  # "don't cancel", "no, I want it"
+            return self._schedule_flow(u, ctx, lang)
         if intent == "no_promise":
-            return TurnResult(replies=[self._r("no_promise", lang)], state=WAITING if state != AWAITING_CONFIRMATION else state,
+            # The reply asks an open question (deliver again, or return?), so an "ok" to it must not confirm the old proposal
+            ctx.pop("pending", None)
+            return TurnResult(replies=[self._r("no_promise", lang)], state=WAITING,
                               outcome="no_promise", decision="asked for discount/refund: declined, offered re-attempt or return")
         if intent == "off_topic":
-            return TurnResult(replies=[self._r("redirect", lang, question=self._question(state, ctx, lang))],
+            # Keep a confirmation or an address in progress; otherwise say what we can do, without pressing for a day.
+            open_task = state in (AWAITING_CONFIRMATION, COLLECTING_ADDRESS, VALIDATING_PINCODE)
+            question = self._question(state, ctx, lang) if open_task else self._r("redirect_options", lang)
+            return TurnResult(replies=[self._r("redirect", lang, question=question)],
                               state=state if state not in (NEW, CONTACTED) else WAITING, outcome="redirect",
                               decision="off-topic: steered back to the delivery")
         if intent == "human":
@@ -311,6 +342,7 @@ class NdrAgent:
         if intent == "prepaid":
             return self._prepaid_flow(ctx, lang)
         if intent == "no_cash":
+            ctx["offered_choice"] = True
             return TurnResult(replies=[self._r("offer_prepaid", lang)], state=WAITING,
                               decision="cash not ready: offered online payment or another day")
         if intent == "address" or (intent == "pincode" and state in (COLLECTING_ADDRESS, VALIDATING_PINCODE)):
@@ -355,6 +387,7 @@ class NdrAgent:
             return TurnResult(replies=[self._r("ask_address", lang)], state=COLLECTING_ADDRESS,
                               decision="affirmative: asked for the address")
         if reason == "COD_NOT_READY":
+            ctx["offered_choice"] = True
             return TurnResult(replies=[self._r("q_cod", lang)], state=WAITING, decision="affirmative: asked payment choice")
         return TurnResult(replies=[self._r("ask_slot", lang)], state=COLLECTING_SLOT,
                           decision="customer wants the delivery: asked for day and slot")
