@@ -13,9 +13,10 @@ def test_eval_endpoints_contract_and_write_back(api, fake):
     body = r.json()
     assert set(body) >= {"conversation_id", "messages"} and body["messages"][0]["text"]
     cid = body["conversation_id"]
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening please"}]})
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "tomorrow evening please"}]})
     assert r.status_code == 200 and "confirm" in r.json()["messages"][0]["text"].lower()
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "Yes, correct"}]})
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "Yes, correct"}]})
     assert r.json()["outcome"] == "reattempt"
     assert fake.shipments[ndr["awb"]]["status"] == "REATTEMPT_SCHEDULED"   # written to the TMS before replying
 
@@ -30,7 +31,8 @@ def test_eval_start_is_idempotent_per_ndr(api, fake):
 def test_eval_multiple_messages_in_one_call(api, fake):
     ndr = first(fake, "CUSTOMER_REFUSED")
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
-    r = api.post(f"/api/eval/conversations/{cid}/messages",
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
+    r = api.post(f"/api/eval/conversations/{eid}/messages",
                  json={"messages": [{"text": "I never ordered this. Cancel it."}, {"text": "Yes, correct"}]})
     assert len(r.json()["messages"]) == 2 and fake.shipments[ndr["awb"]]["status"] == "RTO_CONFIRMED"
 
@@ -38,8 +40,9 @@ def test_eval_multiple_messages_in_one_call(api, fake):
 def test_eval_empty_messages_means_silence(api, fake):
     ndr = first(fake, "COD_NOT_READY")
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
-    assert len(api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": []}).json()["messages"]) == 1
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": []}).json()
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
+    assert len(api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": []}).json()["messages"]) == 1
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": []}).json()
     assert r["messages"] == [] and r["state"] == "HUMAN_HANDOFF"
 
 
@@ -52,6 +55,7 @@ def test_eval_errors(api, fake):
 def test_mutations_require_ops_token(api, fake):
     ndr = first(fake, "CUSTOMER_NOT_REACHABLE")
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
     assert api.post(f"/api/conversations/{cid}/takeover").status_code == 401
     assert api.post(f"/api/conversations/{cid}/takeover", headers={"X-Ops-Token": "wrong"}).status_code == 401
     assert api.post("/api/sync").status_code == 401
@@ -61,8 +65,9 @@ def test_mutations_require_ops_token(api, fake):
 def test_takeover_over_http_blocks_ai_and_allows_operator(api, fake):
     ndr = first(fake, "CUSTOMER_NOT_REACHABLE")
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
     assert api.post(f"/api/conversations/{cid}/takeover", headers=OPS).json()["mode"] == "human"
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow morning"}]})
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "tomorrow morning"}]})
     assert r.json()["messages"] == []
     assert api.post(f"/api/conversations/{cid}/operator-message", headers=OPS,
                     json={"text": "Free delivery next time!"}).status_code == 422
@@ -84,7 +89,8 @@ def test_takeover_over_http_blocks_ai_and_allows_operator(api, fake):
 def test_console_reads_are_pii_masked_unless_token(api, fake):
     ndr = first(fake, "ADDRESS_ISSUE")
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
-    api.post(f"/api/eval/conversations/{cid}/messages",
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
+    api.post(f"/api/eval/conversations/{eid}/messages",
              json={"messages": [{"text": "Flat 9, Rose Villa, near SBI ATM, pincode 560038. Call 9876543210"}]})
     name = ndr["customer"]["name"]
     public = api.get(f"/api/shipments/{ndr['awb']}").json()
@@ -104,8 +110,9 @@ def test_dashboard_metrics(api, fake):
         ndr = next(e for e in fake.ndrs.values() if e["reason_code"] == reason
                    and fake.shipments[e["awb"]]["status"] == "NDR" and not fake.shipments[e["awb"]]["opted_out"])
         cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
+        eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
         for t in turns:
-            api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": t}]})
+            api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": t}]})
     m = api.get("/api/metrics/overview").json()
     assert m["conversations"] == 3 and m["contacted"] == 3 and m["rescued"] == 1 and m["rto_confirmed"] == 1
     assert m["opted_out"] == 1 and m["rescue_rate"] == 33.3 and m["median_minutes_to_resolve"] is not None
@@ -144,7 +151,8 @@ def test_brand_disallowed_action_is_never_executed(api, fake):
     api.put(f"/api/brands/{brand['id']}", headers=OPS, json={"tone": "friendly", "supported_languages": ["en"],
                                                               "allowed_actions": ["reattempt"], "greeting": "", "signoff": ""})
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "I don't want it, return it"}]}).json()
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "I don't want it, return it"}]}).json()
     assert r["state"] == "HUMAN_HANDOFF" and fake.shipments[ndr["awb"]]["status"] == "NDR"
 
 
@@ -159,11 +167,12 @@ def test_health_and_logs(api, fake):
 def test_eval_reply_carries_structured_decision(api, fake):
     ndr = first(fake, "CUSTOMER_NOT_REACHABLE")
     cid = api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}).json()["conversation_id"]
-    d = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening please"}]}).json()["decisions"][0]
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
+    d = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "tomorrow evening please"}]}).json()["decisions"][0]
     assert d["intent"] == "reattempt" and d["action"] == "schedule_reattempt" and d["requires_confirmation"] is True
     assert d["action_status"] == "awaiting_confirmation" and d["extracted_information"]["slot"] == "evening"
     assert d["customer_reply"].startswith("Just to confirm") and d["language"] == "en"
-    d = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "yes"}]}).json()["decisions"][0]
+    d = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "yes"}]}).json()["decisions"][0]
     assert d["action_status"] == "executed" and d["next_state"] == "RESOLVED"
     masked = api.get(f"/api/conversations/{cid}").json()["messages"]
     assert any(m.get("decision") for m in masked)
@@ -345,12 +354,13 @@ def test_secret_key_change_gives_a_clear_error_then_heals_on_restart(api, fake, 
     ndr = next(e for e in fake.ndrs.values() if e["reason_code"] == "CUSTOMER_NOT_REACHABLE")
     start = {"awb": ndr["awb"], "tms_api_key": "tms_fake_key"}
     cid = api.post("/api/eval/conversations", json=start).json()["conversation_id"]
+    eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
     monkeypatch.setattr(get_settings(), "secret_key", "a-rotated-secret-key-value")
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
     assert r.status_code == 409 and "SECRET_KEY" in r.json()["detail"]
     again = api.post("/api/eval/conversations", json=start)
-    assert again.status_code == 200 and again.json()["conversation_id"] == cid  # same conversation
-    r = api.post(f"/api/eval/conversations/{cid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
+    assert again.status_code == 200 and again.json()["conversation_id"] == eid  # same conversation
+    r = api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": "tomorrow evening"}]})
     assert r.status_code == 200 and r.json()["state"] == "AWAITING_CONFIRMATION"
 
 

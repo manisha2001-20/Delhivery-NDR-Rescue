@@ -364,6 +364,7 @@ def test_unanswered_call_is_retried_once_after_the_wait_then_stops(api, fake, tw
     import asyncio
     from datetime import timedelta
     monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)  # no quiet hours for this test
+    monkeypatch.setattr(get_settings(), "voice_quiet_end_hour", 0)  # and no morning quiet hours: 00:00-09:00 IST too
     c = Chat(fake, "CUSTOMER_NOT_REACHABLE", "hi")
     call = _call(c, NOON)
     c.db.commit()
@@ -399,6 +400,7 @@ def test_pilot_mode_routes_whatsapp_and_calls_to_the_testers_own_number(api, fak
     monkeypatch.setattr(get_settings(), "pilot_test_phone", "+91 " + pilot)
     monkeypatch.setattr(get_settings(), "whatsapp_recipient_allowlist", pilot)
     monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)  # independent of the time the test runs
+    monkeypatch.setattr(get_settings(), "voice_quiet_end_hour", 0)  # and no morning quiet hours: 00:00-09:00 IST too
     from tests.test_conversation_flows import ndr_with
     e = ndr_with(fake, "CUSTOMER_NOT_REACHABLE", "hi")
     from app.database.session import SessionLocal
@@ -433,8 +435,12 @@ def test_desk_call_now_reports_honestly(api, fake, monkeypatch):
     assert api.post(url, headers=hdr).status_code == 400
     monkeypatch.setattr(get_settings(), "voice_provider", "simulated")
     monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)
+    monkeypatch.setattr(get_settings(), "voice_quiet_end_hour", 0)  # and no morning quiet hours: 00:00-09:00 IST too
     r = api.post(url, headers=hdr).json()
     assert r["status"] == "simulated" and r["placed"] is False
+    timeline = api.get(f"/api/conversations/{c.conv.id}", headers=hdr).json()["timeline"]
+    decisions = [e["ai_decision"] for e in timeline if e["ai_decision"] and "voice call attempt" in e["ai_decision"]]
+    assert decisions == ["requested by the desk: voice call attempt 1 via simulated"]  # not "silent after reminder"
 
 
 def test_whatsapp_sandbox_ndr_needs_configuration_and_a_pilot_phone(api, fake):

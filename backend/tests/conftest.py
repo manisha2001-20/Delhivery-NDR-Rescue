@@ -21,6 +21,18 @@ import pytest  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import close_all_sessions  # noqa: E402
 
+from contextvars import ContextVar  # noqa: E402
+from datetime import date, timedelta  # noqa: E402
+
+from app.agents import dates  # noqa: E402
+
+# Sunday is no delivery day, so "tomorrow" in a test must not be one: today is the latest Tuesday, whatever the calendar
+# says. As the default of the variable it also holds in the server threads. NDR_TEST_TODAY sets another day.
+_real = dates.today_ist()
+_day = date.fromisoformat(os.environ["NDR_TEST_TODAY"]) if os.environ.get("NDR_TEST_TODAY") else _real - timedelta(days=(_real.weekday() - 1) % 7)
+if dates._today_override.get() is None:  # once: some tests import this file again as tests.conftest
+    dates._today_override = ContextVar("today_override", default=_day)
+
 from app.agents import llm  # noqa: E402
 from app.database.session import Base, create_schema_for_tests, engine  # noqa: E402
 from app.integrations.tms.client import RateLimiter  # noqa: E402
@@ -57,3 +69,13 @@ def api(fake):
     from app.main import app
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(autouse=True)
+def _fresh_request_budget():
+    """Each test starts with an empty per-client request budget, as it starts with an empty database: every
+    test client shares one address, so counts from earlier tests would otherwise carry over. The limit
+    itself is tested in test_rate_limit.py."""
+    from app.core.ratelimit import LIMITER
+    LIMITER.hits.clear()
+    yield

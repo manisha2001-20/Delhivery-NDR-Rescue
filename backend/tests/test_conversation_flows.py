@@ -379,6 +379,7 @@ def test_voice_call_hook_is_off_by_default_and_simulated_when_enabled(fake, monk
     assert not any(k.startswith("VOICE_") for k in kinds)
     monkeypatch.setattr(get_settings(), "voice_provider", "simulated")
     monkeypatch.setattr(get_settings(), "voice_quiet_start_hour", 24)  # no quiet hours in this test
+    monkeypatch.setattr(get_settings(), "voice_quiet_end_hour", 0)  # and no morning quiet hours: 00:00-09:00 IST too
     d = Chat(fake, "CUSTOMER_NOT_REACHABLE", "ta")
     d.say(), d.say()
     ev = d.db.scalar(select(TimelineEvent).where(TimelineEvent.conversation_id == d.conv.id,
