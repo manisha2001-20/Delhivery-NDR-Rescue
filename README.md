@@ -13,6 +13,7 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md) | Every requirement (M1–M6, G1–G2, bonuses) with status and evidence; security audit; what remains |
 | [docs/TESTING.md](docs/TESTING.md) | Test and evaluation report: what was run, and the real results |
 | [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) | Connecting real Claude, WhatsApp and Twilio accounts: steps, costs, verification |
+| [docs/CLIENT_NOTE.md](docs/CLIENT_NOTE.md) | One-page note to the client: what works, what was measured, what is not done |
 | [docs/COMPETITION_GUIDE.md](docs/COMPETITION_GUIDE.md) | 20-minute walkthrough, demo and failure scenarios, evaluator questions and answers |
 
 ## Status at a glance
@@ -26,7 +27,7 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | AI | Deterministic multilingual rule parser; Claude `claude-opus-5-6` via the Anthropic Python SDK (structured JSON output) as fallback |
 | Channels | WhatsApp Business Cloud API (Graph API), Twilio Programmable Voice, web chat |
 | Console | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query, Recharts |
-| Tests | pytest (174), Playwright via playwright-core + axe-core (`e2e/`) |
+| Tests | pytest (9,454, 93% line coverage), Vitest + Testing Library (126, 93% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
 | Hosting | Render (Docker web service + PostgreSQL), Vercel (static console) |
 
 ## What it does
@@ -41,16 +42,25 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 - **Explains every decision.** Each customer message stores a structured decision (intent, language, confidence, action, status, confirmation needed, extracted fields, next state), shown in the console and returned as `decisions` by the evaluation API.
 - **Operable.** Alembic migrations, liveness and readiness checks, request IDs, JSON logs with PII masking, security headers, an ops-token brute-force lockout.
 
-## Results (measured on 22 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
+## Results (measured on 22–24 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
 | What | Result |
 |---|---|
-| Automated tests (`cd backend && pytest`) | **174 passed on SQLite and 174 passed on PostgreSQL 16.2**, no network or private data needed |
+| Automated backend tests (`cd backend && pytest`) | **9,454 passed on SQLite and on PostgreSQL 16.2**, 0 failed, 0 skipped; **93% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 4,379 of them, 0 skipped: the evaluation sets are not published |
+| Requirements traceability | **45 requirements** (33 from the brief, kick-off and pilot pack; 12 derived for safety, bonus and reporting): all 45 implemented and tested, 0 missing; live parts that need credentials are marked blocked, and the pilot targets are measured but **not yet measurable** without live traffic ([docs/TRACEABILITY.md](docs/TRACEABILITY.md)) |
+| All 300 gold conversations on the **real TMS sandbox** | **300/300**, no duplicate writes; 48 sandbox 500s and 26 429s recovered |
+| Frontend unit and component tests (`cd frontend && npm test`) | **126 passed**, 93% of statements (`npm run coverage`); type check, lint and build clean |
+| Browser workflows (`e2e/`) | **17/17** on an isolated stack; on production **10 read-only passes, 0 issues** (7 skipped: the 6 write steps need approval, and the pilot-targets card, which needs `/api/metrics/business` on the server); axe **no violations** on 20 page views |
 | 300 gold conversations replayed end to end (outcome + exact TMS writes + safety checks) | **300/300**. The parser was built while reading these samples, so treat this as an upper bound |
-| 48 held-out phrasings, never used for tuning (single-message intent + slot) | **43/48 (89.6%)**; Tamil weakest (81.8%). The 5 misses fall to "unclear", where the agent asks again or Claude takes over |
-| Live TMS sandbox through the evaluation endpoints, API on PostgreSQL, TMS state read back | **9/9** (one per gold action), no duplicate events |
+| **Unseen mixed messages** (v14, v15): 160 + 160 by separate AI authors, sealed until the parser was frozen, scored once | **132/160 (83%)** and **145/160 (91%)**. No message was wrongly taken as consent |
+| **Unseen openings and answers** (v19, final code): 240 by a separate AI author, sealed, scored once | **190/240 (79%)**. **0 of 96 non-agreements taken as consent**; 59 of 96 clear yeses recognised at once, the others are asked again |
+| **Unseen answers to a proposal** (v18, the hardest set): 240 | **168/240 (70%)**, 0 of 121 wrong yeses, 63 of 119 clear yeses recognised |
+| **Hostile sets**: near-yes messages written to trick the consent rule, by separate AI authors, sealed, scored once | **0 of 160** and **0 of 200 taken as consent**. A first set (240) had found 10 wrong yeses in an earlier version; the rule was tightened |
+| Earlier unseen runs, on earlier versions | 109/120, 108/120, 177/320, 37/60, 218/320, 47/60, 45/60, 138/280 on AI-written sets, 53/60 on our own. All are development sets now ([full scorecard](docs/TESTING.md#scorecard-of-all-sets)) |
+| Development and regression: the same messages after their misses were used to improve the parser | 2,393 messages in 17 sets, 2,382 read as labelled (99.5%). This says nothing about unseen wording |
+| Live TMS sandbox through the evaluation endpoints, API on PostgreSQL, TMS state read back | **36/36** on the final code (every one of the 9 outcomes in every one of the 4 languages), no duplicate events |
 | Claude fallback against the real Anthropic endpoint | Failure path verified (rejected key: no answer, rules stand, breaker opens, 0 ms afterwards). **Classification accuracy with a real key: not measured yet** (no key on the build machine); `scripts/llm_live_check.py` runs it |
 | API latency on PostgreSQL (2,044 NDRs, p50) | 4 ms health, 10–18 ms metrics, 9 ms shipment list, 11 ms conversation detail, 11 ms CSV export |
-| Browser workflow audit (`e2e/`, desktop + phone) | 14/14 workflows pass |
+| Pilot targets from the brief (`GET /api/metrics/business`, Overview → Pilot targets) | Contact within 30 min, re-attempt success > 70 %, RTO rate < 24 %, median < 2 h, conversion and response rates: measured from live and WhatsApp conversations only, each MET / NOT MET / NOT YET MEASURABLE. **No real-world figures yet**: production has no live customers, and the sandbox never reports deliveries |
 | Accessibility (axe-core, WCAG 2.1 A/AA, 10 pages × desktop + phone) | No violations |
 | WhatsApp and Twilio against their real endpoints | Credential checks reach Meta's Graph API and Twilio's API and report their errors (invalid credentials → 401, reported cleanly). **No real message or call sent yet**: needs accounts, see [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) |
 
@@ -66,7 +76,7 @@ POST /api/eval/conversations/{conversation_id}/messages
 {"messages": [{"text": "..."}]}          # [] means the customer stayed silent
 → 200 {"messages": [{"text": "..."}], "state": "...", "outcome": "...", "decisions": [{"intent": "...", "action": "...", ...}]}
 ```
-Replies return only after any TMS write has completed. Starting the same AWB twice returns the same conversation. Errors: 401 bad TMS key, 404 unknown AWB or conversation, 503 TMS unavailable. Full reference: [docs/API.md](docs/API.md).
+Replies return only after any TMS write has completed. Starting the same AWB twice returns the same conversation. Errors: 401 bad TMS key, 404 unknown AWB or conversation, 409 NDR already handled by the desk, 429 over the rate limit, 503 TMS unavailable. `conversation_id` is opaque: send it back unchanged. Full reference: [docs/API.md](docs/API.md).
 
 ## Run locally
 Requirements: Python 3.11+, Node 20+. A fresh clone runs without the private challenge datasets.
@@ -77,7 +87,7 @@ cd backend
 python -m venv .venv && . .venv/Scripts/activate      # Windows Git Bash; on macOS/Linux: . .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --port 8000    # SQLite by default; migrations run on start
-pytest                              # 174 tests, about 80 s
+pytest                              # 9,454 tests, about 9 min (add --cov=app for coverage)
 
 cd ../frontend
 npm install
@@ -111,15 +121,17 @@ Backend on Render (Docker web service + PostgreSQL from `render.yaml`), frontend
 - No secrets in the repository. Keys come from the environment; tenant TMS keys are stored Fernet-encrypted and identified by fingerprint.
 - Console reads mask names, phones and address lines. Unmasked data and every mutation need the server-checked `X-Ops-Token`; 10 wrong tokens from one client in 5 minutes lock that client out for the window.
 - Logs (plain or JSON) pass through a PII filter; the access log records paths only, never query strings. CSV exports carry no customer identity.
+- Anonymous clients are rate limited (300 reads, 120 writes and 600 evaluation messages a minute each; 429 with `Retry-After`). On Render the client is identified by Cloudflare's `CF-Connecting-IP`.
+- An evaluation conversation can only be continued with the id its creator received: the id carries a random secret.
 - Customer messages are data. Prompt injection cannot trigger actions: writes need validation plus the customer's explicit yes, read by the rules, and the LLM can only return an intent label.
 - WhatsApp webhooks are HMAC-verified; Twilio callbacks are signature-verified.
 
 ## Known limitations
 - **No live WhatsApp number or Twilio account is connected.** Both integrations are complete and tested against mocked provider APIs (protocol, signatures, retries, status tracking, pilot routing), and their credential checks reach the real APIs, but no real message or call has been sent. A free live WhatsApp test is possible with Meta's test number; real calls to Indian mobiles likely need a paid Twilio upgrade. See [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md).
 - **Claude accuracy with a real key is not measured.** The integration, its safety limits and its failure handling are tested; `scripts/llm_live_check.py` produces the accuracy numbers once `ANTHROPIC_API_KEY` is set.
-- The rule parser misses unusual phrasings (5 of 48 held-out). They get a clarifying question, or Claude when configured.
+- The rule parser misses unusual phrasings (12 of 120 in the newest fresh set, many more in harder ones). They get a clarifying question, or Claude when configured.
 - When a customer changes the pincode without naming a city, the city comes from a table of 16 metro pincode prefixes; outside those, the shipment's existing city is kept.
-- The brute-force lockout and LLM circuit breaker are in-process: with several API instances each keeps its own counters.
+- The brute-force lockout, rate limits and LLM circuit breaker are in-process: with several API instances each keeps its own counters, and a restart resets them. The current deployment runs one instance.
 - On Render's free plan the API sleeps after 15 minutes idle (first request then takes about a minute) and the free database expires after 30 days.
 
 ## Data and privacy

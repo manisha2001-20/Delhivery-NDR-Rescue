@@ -15,8 +15,11 @@ Interactive schema: `GET /docs` (Swagger UI) and `GET /openapi.json`, generated 
 ```
 Creates (or returns, if it already exists for this AWB and key) a conversation, reads the shipment and NDR live from the TMS with the given key, and returns the opening message in the customer's language.
 ```json
-{"conversation_id": "65283957...", "messages": [{"text": "Namaste ..."}], "state": "WAITING_FOR_CUSTOMER", "outcome": null}
+{"conversation_id": "65283957....9f1c...", "messages": [{"text": "Namaste ..."}], "state": "WAITING_FOR_CUSTOMER", "outcome": null}
 ```
+`conversation_id` is opaque: the conversation's id, a dot, and a random secret. Send it back unchanged. The messages call carries no key, so this id is what proves the caller started the conversation. The bare id shown in the console is refused (404), as is any id of a desk conversation. A key the TMS rejects (401) leaves nothing stored.
+
+Limits: anonymous clients get 300 reads, 120 writes and, counted separately, 600 evaluation messages per minute each (`READ_RATE_LIMIT_PER_MINUTE`, `WRITE_RATE_LIMIT_PER_MINUTE`, `EVAL_MESSAGE_RATE_LIMIT_PER_MINUTE`). Over the limit the answer is 429 with `Retry-After`. Requests with the desk token, health checks and the signed webhooks are not limited.
 Errors: 401 TMS rejected the key, 404 AWB not found or no open NDR, 503 TMS unavailable after retries, 422 malformed body.
 
 ### `POST /api/eval/conversations/{conversation_id}/messages`

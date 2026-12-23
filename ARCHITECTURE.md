@@ -11,7 +11,7 @@ flowchart LR
     UI[React ops console<br/>Vercel]
   end
   subgraph API[FastAPI backend on Render]
-    MW[RequestContext middleware<br/>request id, JSON log, security headers, stats]
+    MW[Middleware<br/>request id, JSON log, security headers,<br/>stats, per-client rate limits]
     EV[/api/eval/*/]
     OPS[/api/* console + reports/]
     WH[/api/whatsapp/webhook<br/>HMAC verified/]
@@ -135,13 +135,15 @@ PostgreSQL in production, SQLite for local runs and tests; the schema is owned b
 | `eval_runs`, `eval_results` | Offline evaluation runs and per-sample scores | |
 | `voice_calls` | Attempt, provider, status, language, script, error, keypress | unique provider call id |
 
-Concurrency: a per-conversation lock serialises messages for one customer; the idempotency ledger plus the TMS `Idempotency-Key` make a repeated "yes", a retried request or a restarted worker safe; 20 parallel starts for one AWB produce one conversation (tested on PostgreSQL). Migrations take a PostgreSQL advisory lock, so two instances starting together cannot race.
+Concurrency: a per-conversation lock serialises messages for one customer; the idempotency ledger plus the TMS `Idempotency-Key` make a repeated "yes", a retried request or a restarted worker safe; 20 parallel starts for one AWB produce one conversation (tested on PostgreSQL). Migrations take a PostgreSQL advisory lock, so two instances starting together cannot race. A voice call attempt is reserved under a lock (per process, plus a row lock on the shipment across instances) and committed before Twilio is asked, so simultaneous requests cannot exceed 2 calls per NDR (4 at once on PostgreSQL place exactly 2).
 
 ## Multilingual processing
 
 1. **Script and language detection.** Devanagari → Hindi, Tamil script → Tamil, Roman text with Hindi function words (`kal`, `shaam`, `bhej`, `haan`, `nahi`…) → Hinglish, otherwise English. The conversation keeps the customer's language; every reply template exists in all four.
 2. **Normalisation.** Unicode NFC normalisation and lower-casing; spelling variants live in the lexicons themselves (`sham`/`shaam`, `parso`/`parson`/`parsu`, `परसों`/`परसो`).
 3. **Extraction with per-language lexicons** (`agents/nlu_rules.py`): intent keywords, relative days (`kal`, `parso`, `நாளை`, `कल`), weekdays, slots (`subah`, `शाम`, `மாலை`), pincodes, address segments, STOP words in every script, abuse lists. Ambiguous words are handled explicitly: Hindi `kal` is "tomorrow" in a scheduling context; bare English "sun" is not Sunday ("when the sun goes down", Hinglish "sun bhai" = "listen").
+   Intents that people word in endless ways (refusing an order they did not place, having no money, asking for a person, off-topic questions, STOP) are described by their parts instead of by phrases (`agents/intent_patterns.py`; reasons such as "bought it elsewhere" in `agents/intent_ideas.py`): a negation bound to an ordering verb or a money word, a talking verb aimed at a person, a topic inside a question. A pattern stays within one clause and limits the words allowed in between, so "I have not received my order" is not a refusal and "it is raining, come tomorrow" is a booking. The same file decides what counts as consent: a TMS write needs a clear yes made of agreement words ("yes please", "haan kar do", "yes, cancel it"), and `agents/consent.py` also allows a remark that supports exactly the proposed action ("yes, I'll be home" for a delivery, not for a return). `agents/clauses.py` reads a longer answer clause by clause: the yes must stand alone in its clause, and nothing after it may negate, delay, question or change it. A return ends the order, so it also needs the action named or a fitting reason; a slot or payment link can still be changed. The same file recognises when the proposed action itself is turned down ("don't send it" after a return was proposed) and which of two offers is chosen. A yes that is negated, doubted, conditional, asked about, or has any other words left over ("ok but not that address", "haan bol raha hoon") is asked again, and naming the action ("cancel kar do") is not enough without a yes. A discount or refund question drops the open proposal, because the reply asks a new question that an "ok" would answer. Informal spelling is resolved before matching (`agents/spelling.py`), but never towards a yes-word, and addresses are stored as typed.
+   **Consent** (`agents/consent.py`, `agents/clauses.py`) is an allow-list: a write needs a clear yes to exactly the proposed action, and every clause after the yes must be a known reason for that action ("yes, I'll be home" for a delivery) or a courtesy. Anything else, small talk included, is asked again, because a list of dangerous words cannot foresee sarcasm or indirect conditions.
 4. **Validation** of the extracted fields (date window, no Sunday, slot set, pincode format, then TMS serviceability).
 5. **Fallback.** If no rule fires, Claude classifies a redacted copy (below); if that is unavailable or unsure, the agent asks a clarifying question in the customer's language, and after three unclear turns hands over to the desk.
 
@@ -166,7 +168,7 @@ Failure handling: 10 s timeout, one SDK retry with backoff on 429/5xx, then the 
 - Outbound messages go through an **outbox**: stored as `queued`, sent by the flusher, then `accepted` → `sent` → `delivered` → `read` from status webhooks (never downgraded), or `failed` after `WHATSAPP_MAX_SEND_ATTEMPTS`, or `not_sent` with the reason (not allowlisted, opted out). The first message goes as the approved template; free text only inside the 24 h customer-service window.
 - STOP over WhatsApp writes the TMS opt-out and silences the channel. A pilot allowlist is required, because every sandbox NDR carries the same placeholder phone, which may belong to a real person.
 
-**Voice** (`services/voice.py`, `api/routes_voice.py`): for customers still silent after the reminder. Providers: `none`, `simulated` (records the request and script; the console labels it "not placed (simulation)"), `twilio` (REST call with TwiML `<Say>` in en-IN, hi-IN or ta-IN, keypress 1 hands the case to the desk). Consent gates: brand toggle, opt-out, "don't call me" in any language, desk takeover, IST quiet hours 20:00–09:00. At most `VOICE_MAX_ATTEMPTS` (2) per NDR, retried after 60 min on no-answer/busy/failed. Status and keypress callbacks are verified with Twilio's signature. A keypress never writes to the TMS. Real calls go only to the pilot phone or allowlisted numbers; the desk can also request a call ("Call now") under the same rules.
+**Voice** (`services/voice.py`, `api/routes_voice.py`): for customers still silent after the reminder. Providers: `none`, `simulated` (records the request and script; the console labels it "not placed (simulation)"), `twilio` (REST call with TwiML `<Say>` in en-IN, hi-IN or ta-IN, keypress 1 hands the case to the desk). Consent gates: brand toggle, opt-out, "don't call me" in any language, desk takeover, IST quiet hours 20:00–09:00. At most `VOICE_MAX_ATTEMPTS` (2) per NDR, retried after 60 min on no-answer/busy/failed. Status and keypress callbacks are verified with Twilio's signature. Twilio signatures carry no timestamp, so replays are made harmless instead: a live status only moves forward (queued → initiated → ringing → in-progress), a final status is final, and a keypress counts once per call. A keypress never writes to the TMS. Real calls go only to the pilot phone or allowlisted numbers; the desk can also request a call ("Call now") under the same rules.
 
 **Pilot test mode:** with `PILOT_TEST_PHONE` set, a sandbox NDR created with channel `whatsapp` stores the tester's number on the conversation (`context.pilot_recipient`). Messages and calls for that conversation go there, and the tester's replies are routed back to it. Customer numbers from the TMS are never used for tests.
 
@@ -176,7 +178,12 @@ Failure handling: 10 s timeout, one SDK retry with backoff on 429/5xx, then the 
 - **Logs:** one line per request with a request id (also returned as `X-Request-ID`), method, path, status and duration; `LOG_FORMAT=json` in production. A logging filter masks phones, emails and pincodes in every record. Query strings are never logged.
 - **Recovery:** connections are checked before use, so a database restart or killed connections cost no failed requests (tested by terminating every connection of the running API). TMS writes that end in an unknown state stay `pending` and are retried with the same key. WhatsApp sends and voice calls are retried by the scheduler within their limits.
 - **Security headers:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
-- **Auth:** read endpoints are open but masked; anything that reveals PII or changes state needs `X-Ops-Token` (constant-time compare). 10 wrong tokens per client in 5 minutes → 429 for the window; behind Render the client is the address Render's proxy appended (`TRUSTED_PROXY_HOPS=1`), so forged headers cannot dodge it and one attacker cannot lock out the desk.
+- **Evaluation API isolation:** the evaluation contract has no key on the messages call, so the conversation id is the credential. The API hands out `<id>.<secret>`, where the secret is random, stored with the conversation and returned by no other endpoint (it is also masked in logs). The bare id that the masked console lists is refused (404), as are desk conversations; starting one on an NDR the desk handles gives 409. A key the TMS rejects leaves no tenant row behind.
+- **Rate limits:** anonymous clients get 300 reads, 120 writes and 600 evaluation messages per minute each (sliding window, per process). Evaluation messages have their own larger budget because each needs its conversation's secret, and a harness running many conversations in parallel must not be refused half-way. Over the limit: 429 with `Retry-After`. Not limited: the desk token, `/api/health*`, and the signed Meta, Twilio and TMS webhooks. The console polls every 10–15 s, and the browser suite peaked at 135 reads in a minute.
+- **Exports:** CSV cells that a spreadsheet would run as a formula (`=`, `+`, `-`, `@`) are written as text.
+- **Pilot targets:** `/api/metrics/business` reports contact within 30 min, re-attempt success, RTO rate, delivery success, median time to resolve and conversion/response rates from live and WhatsApp conversations only. A figure without source data is NOT_YET_MEASURABLE, never a number. The scheduler re-reads booked shipments from the TMS (10 per run) so a reported delivery reaches the figures.
+- **Auth:** read endpoints are open but masked; anything that reveals PII or changes state needs `X-Ops-Token` (constant-time compare). 10 wrong tokens per client in 5 minutes → 429 for the window; the client is identified as described next.
+- **Client identity** (`core/security.py`, used by the lockout and the rate limits): Render puts every service behind Cloudflare and its own proxies, so the right-hand `X-Forwarded-For` entries are proxies shared by all visitors; keying on them could put everyone in one bucket. On Render the app uses `CF-Connecting-IP`, which Cloudflare sets and a client cannot supply (a forged one is refused with 403, checked against the public API). An IPv6 client counts as its /64 network. Elsewhere `TRUSTED_PROXY_HOPS=n` takes the n-th `X-Forwarded-For` entry from the right, and with neither the socket address is used.
 
 ## Code map
 
@@ -184,23 +191,25 @@ Failure handling: 10 s timeout, one SDK retry with backoff on 429/5xx, then the 
 backend/app/
   api/            routes_eval.py (challenge contract), routes_ops.py (console, metrics, reports, health),
                   routes_whatsapp.py, routes_voice.py, deps.py
-  agents/         agent.py (state machine), nlu_rules.py, templates.py, dates.py, safety.py, llm.py, pincodes.py
+  agents/         agent.py (state machine), nlu_rules.py, intent_patterns.py, intent_ideas.py, spelling.py, templates.py, dates.py, safety.py, llm.py, pincodes.py
   integrations/   tms/client.py (real), tms/fake.py (test double mirroring the sandbox rules), whatsapp/cloud.py
   services/       conversations.py, actions.py (executor + ledger), channels.py (WhatsApp outbox), voice.py,
-                  ingest.py, jobs.py, metrics.py, evaluation.py, tenants.py
-  core/           config.py, pii.py, security.py, observability.py, phones.py
+                  ingest.py, jobs.py, metrics.py, business.py (pilot targets), evaluation.py, tenants.py
+  core/           config.py, pii.py, security.py, observability.py, phones.py, text.py (control characters),
+                  ratelimit.py (per-client limits)
   database/       session.py (engine, Alembic at startup)
   models/         entities.py (SQLAlchemy)
 backend/migrations/  Alembic environment and versions
 frontend/src/     pages/ (Overview, Shipments, Conversations, Agent, Analytics, Brands, Logs, Settings), components/
-scripts/          run_eval.py, live_smoke.py, seed_demo.py, llm_live_check.py
+scripts/          run_eval.py, live_smoke.py, seed_demo.py, llm_live_check.py, integration_check.py, deploy_check.py
+e2e/              workflows.mjs (browser workflows, READ_ONLY=1 for production), a11y.mjs (axe)
 ```
 
 ## Trade-offs we accepted
 
 | Choice | Gain | Cost |
 |---|---|---|
-| Rules first, LLM as fallback | ₹0 per rule-handled message, deterministic, testable, works without any AI key | Unusual phrasings miss (5/48 held-out) until the LLM is on |
+| Rules first, LLM as fallback | ₹0 per rule-handled message, deterministic, testable, works without any AI key | Unusual phrasings miss (12 of 120 in the newest fresh set, many more in harder ones) until the LLM is on |
 | Template-only replies | Promises are impossible by construction; replies are reviewed copy in 4 languages | Less conversational variety than generated text |
 | Confirm before every write | No wrong booking from a misread message | One extra turn per rescue |
 | In-process scheduler, lockout and breaker | One service to deploy and operate | Counters are per instance; a multi-instance deployment would move them to Redis or the database |

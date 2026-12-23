@@ -47,7 +47,7 @@ Operating a live WhatsApp Business number or telephony account during the challe
 | The TMS accepts a re-attempt after RTO **[probed]** | Local guard on terminal statuses |
 | Promises (a 10% discount was billed to us last year) | Template-only replies, plus an outgoing guard in 4 languages, also on desk replies |
 | Legal: PII to third-party AI; STOP | Redaction before any LLM call (tested); opt-out written to the TMS and kept locally; suppression before every send |
-| Misunderstood messages | Confirm-before-write; unclear ×3 → desk; Claude fallback for unclear text. Held-out phrasings: 42/48 on the first run, 43/48 now (Tamil weakest) |
+| Misunderstood messages | Confirm-before-write; unclear ×3 → desk; Claude fallback for unclear text. Fresh phrasings: 145/160 mixed, 190/240 and 168/240 mostly answers to a proposal, no false consent; a write needs a clear yes, alone or with a known reason for exactly that action (0 of 360 sealed trick messages got through) |
 | Wrong city when only the pincode changes | The city is derived from metro pincode prefixes; otherwise the shipment's city is kept |
 | Webhook drops events | Polling is the source of truth; upserts are idempotent |
 
@@ -60,6 +60,6 @@ Operating a live WhatsApp Business number or telephony account during the challe
 | Risk | Mitigation |
 |---|---|
 | Every sandbox NDR carries the same placeholder phone **[probed]**, which may belong to a real person | WhatsApp sends only to an explicit pilot allowlist; voice calls are simulated unless Twilio is configured |
-| Behind Render's proxy all clients share one address, so a brute-force lockout could lock out the whole desk | The lockout keys on the address Render's proxy appends (`TRUSTED_PROXY_HOPS`); forged headers are ignored |
+| Behind Render's proxy all clients share one address, so a brute-force lockout could lock out the whole desk | The lockout and rate limits key on the visitor address Cloudflare reports (`CF-Connecting-IP`), which a client cannot forge |
 | "sun" read as Sunday ("when the sun goes down", Hinglish "sun bhai" = "listen") | Bare "sun" no longer means Sunday; tested in every language |
 | A wrong LLM answer causing an action | The LLM can only relabel intent; its "yes" never confirms; it cannot supply an address; low-confidence answers are ignored |

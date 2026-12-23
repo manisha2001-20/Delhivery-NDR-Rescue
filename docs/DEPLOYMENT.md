@@ -8,6 +8,11 @@ Vercel (static React console) ──HTTPS──▶ Render web service (Docker, F
 ```
 
 ## Current status
+
+**Verified on 23 Dec 2026 (read only):** console https://ndr-rescue-console.vercel.app and API https://ndr-rescue-api.onrender.com both answer; `scripts/deploy_check.py` 13/13; browser workflows in `READ_ONLY=1` mode 10 passed, 7 skipped, 0 issues. These checks ran against commit 654fcab. Later commits include security fixes (see [READINESS_REPORT.md](READINESS_REPORT.md)) and count as deployed only when `/api/health` reports their `commit`. To deploy: API first (Render deploys on push to `main`), then the console (`vercel --prod` in `frontend/`). No database migration is needed. Two effects of this version: evaluation conversation ids now carry a secret, so evaluator conversations started before it cannot be continued with their old bare ids (start them again; the same AWB and key return a working id). Anonymous clients are limited to 300 reads, 120 writes and 600 evaluation messages a minute (optional `READ_RATE_LIMIT_PER_MINUTE`, `WRITE_RATE_LIMIT_PER_MINUTE`, `EVAL_MESSAGE_RATE_LIMIT_PER_MINUTE`; 0 turns a limit off). Clients are told apart by Cloudflare's `CF-Connecting-IP`, switched on automatically by Render's own `RENDER` variable; no new setting is needed.
+
+From this version, `/api/health` reports the deployed commit (`commit`, from Render's `RENDER_GIT_COMMIT`). After a deployment, `python scripts/deploy_check.py --api ... --web ... --commit <sha>` confirms that the API runs that commit. Versions up to 654fcab do not report a commit.
+
 **Deployed and verified on 22 Dec 2026.**
 
 | | URL |
@@ -25,7 +30,7 @@ Verified against the public URLs (every result below was actually run):
 | `scripts/live_smoke.py --api https://ndr-rescue-api.onrender.com` (real TMS sandbox, 4 languages) | 9/9 |
 | Production `OPS_TOKEN`: accepted on `/api/auth/check`; all 14 protected write endpoints 401 without it; with it, unknown ids 404 and invalid bodies 422 (nothing written) | Pass |
 | Customer name and phone masked for anonymous reads, unmasked with the token | Pass |
-| `e2e/` read-only browser workflows (`READ_ONLY=1`; desktop 1440 px and phone 390 px), 0 console errors or failed requests | 10/10 (the 4 workflows that write were not run against production) |
+| `e2e/` read-only browser workflows (`READ_ONLY=1`; desktop 1440 px and phone 390 px), 0 console errors or failed requests | 10 passed, 0 issues; 7 skipped (the 6 write steps were not run against production; the pilot-targets card needs the new API) |
 | `e2e/a11y.mjs`, axe-core WCAG 2.1 A/AA, 10 pages × 2 widths | First run: 1 serious violation (phone conversation thread not keyboard-scrollable); fixed; rerun: no violations |
 
 TMS calls logged in production during verification: 258 × 200, 21 × 500 (sandbox "Upstream timeout"), 4 × 429 (`RATE_LIMITED`); every 429 and 500 succeeded on a retry. The 429s came from the console's TMS key being used by the server's background sync and by verification scripts at the same time (the sandbox limit is 30 requests per minute per key).
@@ -84,6 +89,9 @@ Set `CORS_ORIGINS` on Render to the exact Vercel URL (no trailing slash); Render
 ## 4. Optional integrations
 - **WhatsApp:** set the `WHATSAPP_*` variables (see `.env.example`), register `https://<render-url>/api/whatsapp/webhook` with the verify token in Meta, subscribe to `messages`, and list pilot numbers in `WHATSAPP_RECIPIENT_ALLOWLIST`.
 - **Voice:** `VOICE_PROVIDER=twilio`, the `TWILIO_*` variables and `PUBLIC_BASE_URL=https://<render-url>`.
+- **Claude:** `ANTHROPIC_API_KEY` (Console credits needed; see [INTEGRATIONS_SETUP.md](INTEGRATIONS_SETUP.md)).
+- After setting any of them, `GET <api>/api/health` lists `config_problems` per integration; an integration with problems stays off rather than failing per message.
+- **Re-attempt results:** with background jobs on, a job re-reads up to 10 shipments with a booked re-attempt per run, so a delivery reported by the TMS reaches the pilot-target figures. It only reads; it never writes.
 - **TMS webhook:** `https://<render-url>/api/webhooks/tms?token=<TMS_WEBHOOK_TOKEN>`. Polling works without it.
 
 ## 5. Verify the deployment
@@ -102,6 +110,7 @@ Most of them are automated: `python scripts/deploy_check.py --api <api> --web <c
 | 7 | `curl -I <api>/api/health/live` | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `X-Request-ID` |
 | 8 | A write without the token | 401 |
 | 9 | Redeploy the API | Data still there (migrations do not recreate tables) |
+| 10 | `GET <api>/api/metrics/business` | 200, `data_source: sandbox`, `real_world: false`; targets without data are `NOT_YET_MEASURABLE` |
 
 ## Troubleshooting
 - **CORS error in the console:** `CORS_ORIGINS` must equal the Vercel origin exactly (scheme, host, no slash).

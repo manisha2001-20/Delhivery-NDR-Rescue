@@ -1,6 +1,6 @@
 # Competition guide: walkthrough, demos and hard questions
 
-All numbers here come from [TESTING.md](TESTING.md). Requirement-by-requirement status and evidence: [READINESS_REPORT.md](READINESS_REPORT.md). Be precise about the four levels: live-tested (TMS sandbox), implemented and tested (agent, console, PostgreSQL, safety), mock-tested (Claude, WhatsApp, Twilio) and pending (deployment, first real Claude call, WhatsApp message and phone call). If an evaluator asks for something that was not measured, say so; the honest answer is part of the design.
+All numbers here come from [TESTING.md](TESTING.md). Requirement-by-requirement status and evidence: [READINESS_REPORT.md](READINESS_REPORT.md). Be precise about the four levels: live-tested (TMS sandbox, public deployment), implemented and tested (agent, console, PostgreSQL, safety), mock-tested (Claude, WhatsApp, Twilio) and pending (first real Claude call, WhatsApp message and phone call). If an evaluator asks for something that was not measured, say so; the honest answer is part of the design.
 
 ## The story in four sentences
 1. 18% of COD shipments fail the first attempt; each return costs the brand ₹150–200, and the desk reaches only ~35% of customers by phone, often after the shipment is already marked for return.
@@ -19,7 +19,7 @@ All numbers here come from [TESTING.md](TESTING.md). Requirement-by-requirement 
 | 9:00–11:00 | Safety: `20% discount do toh le lunga`, then `STOP`, then another message | Discount refused politely (template, no promise possible); STOP writes the TMS opt-out and the agent goes silent for good |
 | 11:00–13:00 | Inbox: Escalated tab → a silent customer → banner "Escalated: No reply" → **Take over** → type "I'll give you a refund" | The desk's own message is blocked (422) by the same promise guard. Reply properly, use a desk action, **Hand back to AI** |
 | 13:00–15:00 | Overview: filter by language Tamil, then brand; status tiles; funnel; time to resolution; escalation reasons; Export CSV | Filters apply to every figure and to the export; the CSV has no customer identity. Cost per rescue comes from recorded token usage, ₹0 for rules-only |
-| 15:00–17:00 | Analytics → Run evaluation; Settings → System health | 300/300 gold (an upper bound, parser built on them) and 43/48 held-out (the honest number). Health: PostgreSQL migration 0002, breaker state, WhatsApp/voice status, p50/p95 latency |
+| 15:00–17:00 | Analytics → Run evaluation; Settings → System health | 300/300 gold (an upper bound, parser built on them) and 145/160 on unseen mixed messages, 168/240 and 190/240 on unseen sets made mostly of answers to a proposal (the honest numbers). Health: PostgreSQL migration 0002, breaker state, WhatsApp/voice status, p50/p95 latency |
 | 17:00–19:00 | Terminal: `python scripts/live_smoke.py --api <url>`; `python scripts/llm_live_check.py --unavailable` | 9/9 against the real sandbox; the LLM failing safely against Anthropic's real endpoint |
 | 19:00–20:00 | Limitations section | No live WhatsApp number or Twilio account yet; Claude accuracy with a real key not yet measured; free-tier cold start. Each has a concrete next step |
 
@@ -62,7 +62,7 @@ Relabel an unclear message with one of 13 intents and suggest a day or slot, in 
 The integration is tested offline (19 tests, including retries, timeouts, refusals and schema failures) and its failure path against the real endpoint. Classification accuracy with a real key has **not** been measured on this machine; `scripts/llm_live_check.py` and `run_eval.py --llm` produce it. Because of the guard rails, a wrong Claude answer can at worst produce a confirmation question the customer declines.
 
 **300/300 sounds too good.**
-It is an upper bound: the parser was built while reading those samples. The held-out set, written separately and never tuned on, gives 43/48 (89.6%), Tamil weakest. We did not patch the 5 misses into the rules, to keep that number honest.
+It is an upper bound: the parser was built while reading those samples. The honest numbers come from separate AI authors, opened only after a freeze and scored once: 145/160 (91%) on mixed messages, 190/240 (79%) on openings and answers, and 168/240 (70%) on answers to a proposal, the hardest set. In that set none of the 121 messages that were no agreement was taken as one, but only 63 of the 119 clear yeses were understood at once; the rest are asked again. That is a deliberate trade: a wrong yes returns somebody's parcel, a missed one costs a question. An LLM fallback could read more, but it may never decide on consent.
 
 **How do you guarantee exactly-once writes?**
 Two layers. The executor derives a key from (tenant, AWB, NDR, action, payload), stores it in a unique-indexed ledger **before** calling the TMS, and sends it as `Idempotency-Key`; the sandbox dedupes on it (probed: without it, duplicates apply twice). A repeated "yes", a client retry, 20 parallel requests or a restarted worker all resolve to one write (tested, on PostgreSQL too).
