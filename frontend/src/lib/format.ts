@@ -52,6 +52,7 @@ export const STATE_LABEL: Record<string, string> = {
 export function label(map: Record<string, string>, key: string | null | undefined) {
   if (!key) return '—'
   return map[key] ?? key.replace(/_/g, ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())
+    .replace(/\b(ndr|rto|ai|tms|cod)\b/gi, (w) => w.toUpperCase())
 }
 
 export function timeAgo(iso: string | null | undefined) {

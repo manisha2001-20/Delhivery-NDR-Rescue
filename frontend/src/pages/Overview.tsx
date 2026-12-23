@@ -2,7 +2,8 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, Clock, Download, Hourglass, IndianRupee, MessageSquareText, PackageX, PhoneCall, RotateCcw, Users, X } from 'lucide-react'
 import { api, apiUrl } from '@/lib/api'
-import type { Breakdowns, ConversationSummary, Overview as O, Paged, StatusGroup } from '@/types'
+import type { Breakdowns, BusinessTargets, ConversationSummary, Overview as O, Paged, StatusGroup } from '@/types'
+import { TargetsCard } from '@/components/targets'
 import { Button, Card, Empty, ErrorBox, Kpi, ModeBadge, PageHeader, Select, Spinner, StateBadge } from '@/components/ui'
 import { BarList, ChartCard, Funnel, RateBars, TrendChart } from '@/components/charts'
 import { cn, inr, label, LANG_LABEL, minutes, OUTCOME_LABEL, REASON_LABEL, timeAgo } from '@/lib/format'
@@ -27,6 +28,7 @@ export default function Overview() {
   const active = FILTER_KEYS.some((k) => filters[k])
 
   const ov = useQuery({ queryKey: ['overview', filters], queryFn: () => api.get<O>('/api/metrics/overview', filters), refetchInterval: 15_000 })
+  const biz = useQuery({ queryKey: ['business', filters], queryFn: () => api.get<BusinessTargets>('/api/metrics/business', filters), refetchInterval: 60_000 })
   const br = useQuery({ queryKey: ['breakdowns', filters], queryFn: () => api.get<Breakdowns>('/api/metrics/breakdowns', filters), refetchInterval: 15_000 })
   const attention = useQuery({
     queryKey: ['attention'],
@@ -122,6 +124,8 @@ export default function Overview() {
           <Kpi label="Rescue rate" tone="good" value={m.rescue_rate === null ? '—' : `${m.rescue_rate}%`} icon={<CheckCircle2 className="size-4" />} hint="rescued ÷ contacted" />
         </div>
       )}
+
+      {biz.data && <div className="mt-4"><TargetsCard data={biz.data} /></div>}
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2">

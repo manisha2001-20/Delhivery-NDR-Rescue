@@ -255,10 +255,32 @@ export type HealthCheck = {
   checks: {
     database: { ok: boolean; dialect?: string; revision?: string | null; latency_ms?: number; error?: string }
     tms: { configured: boolean; base_url: string; rate_limit_per_minute: number }
-    llm: { enabled: boolean; model: string | null; circuit: 'open' | 'closed' }
-    whatsapp: { configured: boolean; allowlist_size: number }
-    voice: { provider: string; live: boolean }
+    llm: { enabled: boolean; model: string | null; circuit: 'open' | 'closed'; disabled_reason?: string | null; last_error?: string | null; config_problems?: string[] }
+    whatsapp: { configured: boolean; allowlist_size: number; config_problems?: string[] }
+    voice: { provider: string; live: boolean; config_problems?: string[] }
     jobs: { enabled: boolean; running: boolean; last_finished: string | null; last_error: string | null }
   }
   requests: { uptime_s: number; requests: number; errors_5xx: number; p50_ms: number | null; p95_ms: number | null }
+}
+
+export type TargetStatus = 'MET' | 'NOT_MET' | 'INFO' | 'NOT_YET_MEASURABLE'
+export type BusinessMetric = {
+  key: string
+  label: string
+  value: number | null
+  unit: string
+  n: number
+  target: string | null
+  status: TargetStatus
+  data_required: string
+  note: string
+  median_minutes?: number | null
+}
+export type BusinessTargets = {
+  scope: 'real' | 'all'
+  data_source: 'sandbox' | 'tms'
+  real_world: boolean
+  conversations: number
+  metrics: BusinessMetric[]
+  note: string
 }

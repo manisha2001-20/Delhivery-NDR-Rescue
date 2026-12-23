@@ -7,6 +7,7 @@ import { api, opsToken } from '@/lib/api'
 import type { AppConfig, HealthCheck } from '@/types'
 import { Button, Card, ErrorBox, Input, PageHeader, Select, Spinner } from '@/components/ui'
 import { dateTime, LANG_LABEL, REASON_LABEL } from '@/lib/format'
+import { healthRows } from '@/lib/health'
 
 type SyncStatus = { running: boolean; last_started: string | null; last_finished: string | null; last_result: Record<string, number> | null; last_error: string | null }
 
@@ -94,7 +95,7 @@ export default function SettingsPage() {
               <dt className="text-ink-3">Reminder / hand-off</dt><dd>{c.reminder_after_minutes} min / +{c.handoff_after_reminder_minutes} min</dd>
               <dt className="text-ink-3">Auto-contact new NDRs</dt><dd>{c.auto_contact_new_ndrs ? `Yes, every ${Math.round(c.sync_interval_seconds / 60)} min` : 'No'}</dd>
               <dt className="text-ink-3">Opt-out scope</dt><dd>{c.opt_out_scope}</dd>
-              <dt className="text-ink-3">Voice call (bonus)</dt><dd>{c.voice_provider === 'simulated' ? 'Simulated: call requests recorded, nothing dialled' : c.voice_provider === 'twilio' ? 'Twilio (real calls)' : 'Off (VOICE_PROVIDER=none)'}</dd>
+              <dt className="text-ink-3">Voice call (bonus)</dt><dd>{c.voice_provider === 'simulated' ? 'Simulated: call requests recorded, nothing dialled' : c.voice_provider === 'twilio' ? 'Twilio (whether calls can be placed: see System health)' : 'Off (VOICE_PROVIDER=none)'}</dd>
               <dt className="text-ink-3">WhatsApp</dt><dd>{c.whatsapp_configured ? 'Cloud API configured' : 'Not connected: web chat and simulator only'}</dd>
               <dt className="text-ink-3">Escalation contact</dt><dd>{c.ops_contact}</dd>
             </dl>
@@ -109,15 +110,7 @@ export default function SettingsPage() {
 }
 
 function HealthGrid({ h }: { h: HealthCheck }) {
-  const k = h.checks
-  const rows: { name: string; state: 'ok' | 'off' | 'bad'; text: string }[] = [
-    { name: 'Database', state: k.database.ok ? 'ok' : 'bad', text: k.database.ok ? `${k.database.dialect} · migration ${k.database.revision ?? '—'} · ${k.database.latency_ms} ms` : `unreachable (${k.database.error})` },
-    { name: 'TMS sandbox', state: k.tms.configured ? 'ok' : 'bad', text: k.tms.configured ? `${k.tms.rate_limit_per_minute} req/min limiter` : 'TMS_API_KEY missing' },
-    { name: 'Claude fallback', state: !k.llm.enabled ? 'off' : k.llm.circuit === 'open' ? 'bad' : 'ok', text: !k.llm.enabled ? 'off: rules-only understanding' : `${k.llm.model} · circuit ${k.llm.circuit}` },
-    { name: 'WhatsApp', state: k.whatsapp.configured ? 'ok' : 'off', text: k.whatsapp.configured ? `configured · ${k.whatsapp.allowlist_size} allowlisted numbers` : 'not connected' },
-    { name: 'Voice', state: k.voice.provider === 'none' ? 'off' : 'ok', text: k.voice.provider === 'simulated' ? 'simulated (nothing dialled)' : k.voice.provider === 'twilio' ? 'Twilio' : 'off' },
-    { name: 'Background jobs', state: !k.jobs.enabled ? 'off' : k.jobs.last_error ? 'bad' : 'ok', text: !k.jobs.enabled ? 'disabled' : k.jobs.last_error ? `last sync failed: ${k.jobs.last_error}` : k.jobs.last_finished ? `last sync ${dateTime(k.jobs.last_finished)}` : 'waiting for first sync' },
-  ]
+  const rows = healthRows(h)
   const icon = { ok: <CheckCircle2 className="size-4 text-good" aria-label="healthy" />, off: <CircleMinus className="size-4 text-ink-3" aria-label="off" />, bad: <CircleAlert className="size-4 text-critical" aria-label="problem" /> }
   const r = h.requests
   return (
