@@ -32,3 +32,13 @@ Thumbs.db
 .vscode/
 *.pem
 *.key
+
+# test coverage output
+.coverage
+coverage/
+htmlcov/
+
+# evaluation sets stay private until their publication is confirmed; set 1 has been public from the start
+data/heldout/*.jsonl
+!data/heldout/phrasings.jsonl
+docs/evidence/gold_300_results.csv

@@ -4,7 +4,7 @@
 |---|---|---|
 | `source/` | briefs only | The original challenge pack. `ndr_events.jsonl` contains customer names, phone numbers and addresses, so the `*.jsonl` files are **gitignored** and never published. |
 | `sample/` | yes | Public, PII-free substitutes, built by `scripts/make_sample_data.py`. |
-| `heldout/` | yes | 48 test phrasings we wrote ourselves, for measuring generalisation. |
+| `heldout/` | only `phrasings.jsonl` and the author brief | Labelled evaluation messages in 4 languages. `phrasings.jsonl` (48) is a regression set. The other sets are kept private until their publication is confirmed: v2 to v5 (own wording), and v6 to v18 and three hostile consent sets by separate AI authors who got only `AUTHOR_BRIEF.md`. Tests and scripts work without them. Names and scores: [docs/TESTING.md](../docs/TESTING.md#scorecard-of-all-sets) |
 
 `data/sample/` contains:
 - `ndr_events.jsonl`: **2,000 synthetic NDR events** with the same schema and aggregate mix (brand, reason, language, city, COD amount, item) as the pack, sampled with a fixed seed. Every person is fake (`Test Customer 0001`, phone `0000000001`, `House N, Test Street M`). No original record is copied.
