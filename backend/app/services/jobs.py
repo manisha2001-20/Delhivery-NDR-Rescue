@@ -88,6 +88,36 @@ async def follow_up_silent_customers() -> int:
         db.close()
 
 
+async def refresh_reattempt_outcomes(limit: int = 10) -> int:
+    """Re-read the TMS status of shipments with a booked re-attempt, so a delivery (or RTO) reported by the
+    TMS reaches the re-attempt success metric. At most `limit` reads per run (30 requests/min per key)."""
+    from app.integrations.tms.client import TmsError
+    from app.models.entities import Action, Shipment
+    from app.services.actions import apply_tms_view
+
+    db = SessionLocal()
+    n = 0
+    try:
+        booked = select(Action.shipment_id).where(Action.type == "reattempt", Action.status == "succeeded")
+        rows = db.execute(select(Shipment, Tenant).join(Tenant, Tenant.id == Shipment.tenant_id)
+                          .where(Shipment.id.in_(booked), Shipment.status.not_in(["DELIVERED", "RTO_CONFIRMED"]))
+                          .order_by(Shipment.last_synced_at.is_(None).desc(), Shipment.last_synced_at)
+                          .limit(limit)).all()
+        for ship, tenant in rows:
+            try:
+                async with make_client(tenant_api_key(tenant)) as client:
+                    apply_tms_view(ship, await client.get_shipment(ship.awb))
+            except (TmsError, RuntimeError) as exc:  # unreadable key or TMS down: try again next run
+                log.warning("re-attempt outcome refresh failed: %s", type(exc).__name__)
+                continue
+            ship.last_synced_at = utcnow()
+            n += 1
+        db.commit()
+        return n
+    finally:
+        db.close()
+
+
 async def recover_pending_writes() -> int:
     db = SessionLocal()
     try:
@@ -127,6 +157,8 @@ async def scheduler(stop: asyncio.Event) -> None:
                 await sync_ndrs()
             await follow_up_silent_customers()
             await recover_pending_writes()
+            if s.tms_api_key:
+                await refresh_reattempt_outcomes()
             if s.whatsapp_enabled:
                 await flush_whatsapp()
             if s.voice_provider != "none":

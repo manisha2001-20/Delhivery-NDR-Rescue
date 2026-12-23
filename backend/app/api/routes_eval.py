@@ -40,6 +40,30 @@ class ConversationResponse(BaseModel):
     decisions: list[dict] = Field(default_factory=list)  # one structured decision per customer message handled
 
 
+def eval_id(db: Session, conv: Conversation) -> str:
+    """The id the evaluation API hands out: the conversation id plus a random secret kept with the
+    conversation (`context["eval_secret"]`, never returned by any other endpoint). The plain id is shown in
+    the read-only console and this contract has no key on the messages call, so the id is the credential:
+    only someone who received it from POST /conversations (which needs the TMS key) can post."""
+    import secrets
+    ctx = dict(conv.context or {})
+    if not ctx.get("eval_secret"):
+        ctx["eval_secret"] = secrets.token_hex(16)
+        conv.context = ctx
+        db.commit()
+    return f"{conv.id}.{ctx['eval_secret']}"
+
+
+def _eval_conversation(db: Session, value: str) -> Conversation | None:
+    import hmac
+    conv_id, _, secret = value.partition(".")
+    conv = db.get(Conversation, conv_id) if conv_id and secret else None
+    stored = str((conv.context or {}).get("eval_secret") or "") if conv is not None else ""
+    if conv is None or conv.source != "eval" or not stored or not hmac.compare_digest(stored.encode(), secret.encode()):
+        return None
+    return conv
+
+
 def _tms_http_error(exc: TmsError) -> HTTPException:
     if isinstance(exc, TmsAuthError):
         return HTTPException(401, "TMS rejected the API key")
@@ -50,7 +74,13 @@ def _tms_http_error(exc: TmsError) -> HTTPException:
 
 @router.post("/conversations", response_model=ConversationResponse)
 async def start(req: StartRequest, db: Session = Depends(get_db)):
-    tenant = get_or_create_tenant(db, req.tms_api_key.strip(), label="eval")
+    from sqlalchemy import select
+
+    from app.models.entities import Shipment, Tenant
+    from app.core.security import key_fingerprint
+    key = req.tms_api_key.strip()
+    known = db.scalar(select(Tenant.id).where(Tenant.key_fingerprint == key_fingerprint(key))) is not None
+    tenant = get_or_create_tenant(db, key, label="eval")
     try:
         async with make_client(req.tms_api_key.strip()) as client:
             conv, opener, _ = await convs.start_conversation(db, tenant, client, req.awb.strip(), source="eval")
@@ -58,15 +88,29 @@ async def start(req: StartRequest, db: Session = Depends(get_db)):
         raise HTTPException(404, str(exc))
     except InvalidNdr as exc:
         raise HTTPException(502, f"TMS returned an invalid NDR: {exc}")
+    except TmsAuthError as exc:
+        # A key the TMS rejects leaves nothing behind: otherwise every made-up key would add a tenant row
+        # (with the key, encrypted) and the table could be grown without limit.
+        db.rollback()
+        if not known and db.scalar(select(Shipment.id).where(Shipment.tenant_id == tenant.id).limit(1)) is None:
+            db.delete(db.get(Tenant, tenant.id))
+            db.commit()
+        raise _tms_http_error(exc)
     except TmsError as exc:
         raise _tms_http_error(exc)
-    return ConversationResponse(conversation_id=conv.id, messages=[MessageOut(text=t) for t in opener],
+    if conv.source != "eval":  # this NDR already has a desk conversation (live, WhatsApp or simulator)
+        raise HTTPException(409, "This NDR is already in a conversation handled by the NDR desk")
+    return ConversationResponse(conversation_id=eval_id(db, conv), messages=[MessageOut(text=t) for t in opener],
                                 state=conv.state, outcome=conv.outcome)
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=ConversationResponse)
 async def messages(conversation_id: str, req: MessagesRequest, db: Session = Depends(get_db)):
-    conv = db.get(Conversation, conversation_id)
+    # Only conversations this API started, and only with the id it handed out. Live, WhatsApp and simulator
+    # conversations belong to the desk, and every id is visible in the read-only console: accepting a bare
+    # id would let anyone speak as a customer (or as another evaluator) and trigger TMS writes such as an
+    # RTO. Same answer as an unknown id, so nothing leaks.
+    conv = _eval_conversation(db, conversation_id)
     if conv is None:
         raise HTTPException(404, "Unknown conversation")
     from app.models.entities import Tenant
@@ -91,5 +135,5 @@ async def messages(conversation_id: str, req: MessagesRequest, db: Session = Dep
     handled = db.scalars(select(Message).where(Message.conversation_id == conv.id, Message.id > before,
                                                Message.direction == "inbound").order_by(Message.id)).all()
     decisions = [m.nlu["decision"] for m in handled if m.nlu and m.nlu.get("decision")]
-    return ConversationResponse(conversation_id=conv.id, messages=[MessageOut(text=t) for t in replies],
+    return ConversationResponse(conversation_id=eval_id(db, conv), messages=[MessageOut(text=t) for t in replies],
                                 state=conv.state, outcome=conv.outcome, decisions=decisions)

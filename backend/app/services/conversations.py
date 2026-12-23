@@ -15,6 +15,7 @@ from app.agents.safety import check_outgoing
 from app.agents.templates import lang_or_default
 from app.core.config import get_settings
 from app.core.pii import redact_text
+from app.core.text import clean_text
 from app.integrations.tms.client import TmsClient, TmsError
 from app.models.entities import Brand, Conversation, LlmUsage, Message, NdrEvent, Shipment, Tenant, utcnow
 from app.services.actions import TmsExecutor, add_timeline, apply_tms_view, is_suppressed
@@ -195,7 +196,7 @@ async def handle_customer_messages(db: Session, conv: Conversation, texts: list[
             return await _handle_silence(db, conv, shipment, ndr)
         replies: list[str] = []
         for i, raw_text in enumerate(texts):
-            text = (raw_text or "").strip()[:2000]
+            text = clean_text(raw_text or "").strip()[:2000]
             if not text:
                 continue
             provider = llm if llm is not None else (get_provider() if use_llm else None)

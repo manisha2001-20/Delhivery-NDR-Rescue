@@ -15,6 +15,7 @@ from sqlalchemy import select
 from app.api import routes_eval, routes_ops, routes_voice, routes_whatsapp
 from app.core.config import get_settings
 from app.core.observability import RequestContext
+from app.core.ratelimit import RateLimit
 from app.core.pii import configure_logging, protect_logger
 from app.database.session import SessionLocal, init_db
 from app.models.entities import Brand
@@ -66,6 +67,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Dellivery NDR Rescue", version="1.0.0", lifespan=lifespan)
+app.add_middleware(RateLimit)  # innermost of the three: refused requests are still logged and get CORS headers
 app.add_middleware(RequestContext)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origin_list, allow_credentials=False,
                    allow_methods=["GET", "POST", "PUT", "OPTIONS"], allow_headers=["Content-Type", "X-Ops-Token", "X-Request-ID"],

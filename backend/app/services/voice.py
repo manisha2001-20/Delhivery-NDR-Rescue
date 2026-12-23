@@ -17,10 +17,12 @@ The call itself never writes to the TMS: a keypress only hands the case to the d
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import logging
+from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Protocol
 from xml.sax.saxutils import escape
@@ -51,6 +53,7 @@ SAY = {"en": ("en-IN", "Polly.Aditi"), "hinglish": ("hi-IN", "Polly.Aditi"), "hi
        "ta": ("ta-IN", "Google.ta-IN-Standard-A")}
 RETRYABLE = {"no-answer", "busy", "failed"}
 FINAL = {"completed", "no-answer", "busy", "failed", "canceled", "simulated", "blocked"}
+LIVE_RANK = {"queued": 0, "initiated": 1, "ringing": 2, "in-progress": 3}
 
 
 def call_script(language: str, brand: str, item: str) -> str:
@@ -146,6 +149,9 @@ def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, no
     return None
 
 
+_call_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
+
 async def request_call(db: Session, conv: Conversation | None, shipment: Shipment, ndr: NdrEvent | None, *,
                        language: str, brand: str, item: str, now: datetime | None = None,
                        desk_initiated: bool = False) -> VoiceCall | None:
@@ -156,26 +162,33 @@ async def request_call(db: Session, conv: Conversation | None, shipment: Shipmen
     if provider is None:
         return None
     now = now or utcnow()
-    attempts = db.scalar(select(func.count(VoiceCall.id)).where(
-        VoiceCall.shipment_id == shipment.id, VoiceCall.ndr_event_id == (ndr.id if ndr else None),
-        VoiceCall.status != "blocked")) or 0
-    if attempts >= get_settings().voice_max_attempts:
-        return None
-    call = VoiceCall(tenant_id=shipment.tenant_id, shipment_id=shipment.id, conversation_id=conv.id if conv else None,
-                     ndr_event_id=ndr.id if ndr else None, provider=provider.name, attempt=attempts + 1,
-                     status="queued", language=language, script=call_script(language, brand, item))
-    db.add(call)
-    db.flush()
     from app.services.conversations import recipient_phone
-    blocked = consent_block(db, conv, shipment, now, desk_initiated)
     s = get_settings()
-    if not blocked and provider.name == "twilio" and recipient_phone(conv, shipment) not in (
-            s.whatsapp_allowlist | ({s.pilot_phone} if s.pilot_phone else set())):
-        # Real calls only to numbers someone deliberately listed: sandbox NDRs share one placeholder phone.
-        blocked = "recipient is not on the pilot allowlist"
-    if blocked:
-        call.status, call.error = "blocked", blocked
-    else:
+    # Reserve the attempt under a lock, then dial outside it. Without this, two requests at the same moment
+    # (two desk clicks, or the job and a click) both counted the same attempts and both dialled, so the
+    # 2-call limit could be exceeded. The asyncio lock covers one server process; the row lock on the
+    # shipment (PostgreSQL; SQLite ignores it and serialises writers anyway) covers several instances.
+    async with _call_locks[shipment.id]:
+        db.execute(select(Shipment.id).where(Shipment.id == shipment.id).with_for_update())
+        attempts = db.scalar(select(func.count(VoiceCall.id)).where(
+            VoiceCall.shipment_id == shipment.id, VoiceCall.ndr_event_id == (ndr.id if ndr else None),
+            VoiceCall.status != "blocked")) or 0
+        if attempts >= s.voice_max_attempts:
+            db.commit()  # release the row lock
+            return None
+        call = VoiceCall(tenant_id=shipment.tenant_id, shipment_id=shipment.id, conversation_id=conv.id if conv else None,
+                         ndr_event_id=ndr.id if ndr else None, provider=provider.name, attempt=attempts + 1,
+                         status="queued", language=language, script=call_script(language, brand, item))
+        blocked = consent_block(db, conv, shipment, now, desk_initiated)
+        if not blocked and provider.name == "twilio" and recipient_phone(conv, shipment) not in (
+                s.whatsapp_allowlist | ({s.pilot_phone} if s.pilot_phone else set())):
+            # Real calls only to numbers someone deliberately listed: sandbox NDRs share one placeholder phone.
+            blocked = "recipient is not on the pilot allowlist"
+        if blocked:
+            call.status, call.error = "blocked", blocked
+        db.add(call)
+        db.commit()  # the reserved attempt is visible to every other request before anyone dials
+    if not blocked:
         phone = to_e164_india(recipient_phone(conv, shipment))
         try:
             call.status, call.external_id = await provider.place_call(call, phone)
@@ -185,7 +198,7 @@ async def request_call(db: Session, conv: Conversation | None, shipment: Shipmen
     label = {"simulated": "simulated: no call placed", "blocked": f"not called: {call.error}"}.get(call.status,
                                                                                                    call.status)
     add_timeline(db, shipment, f"VOICE_CALL_{call.status.upper().replace('-', '_')}", conversation=conv,
-                 ai_decision=f"silent after reminder: voice call attempt {call.attempt} via {provider.name}",
+                 ai_decision=f"{'requested by the desk' if desk_initiated else 'silent after reminder'}: voice call attempt {call.attempt} via {provider.name}",
                  api_action="voice_call", api_result=label,
                  detail={"language": language, "script": call.script, "attempt": call.attempt})
     return call
@@ -218,6 +231,10 @@ def apply_status(db: Session, call: VoiceCall, status: str) -> None:
     status = status.lower()
     if call.status in FINAL or status == call.status:
         return
+    # Signed callbacks can be replayed (Twilio signatures carry no timestamp) or arrive out of order:
+    # a live status only moves forward. Any final status is accepted.
+    if status not in FINAL and LIVE_RANK.get(status, -1) <= LIVE_RANK.get(call.status, -1):
+        return
     call.status = status
     if status in FINAL:
         shipment = db.get(Shipment, call.shipment_id)
@@ -231,6 +248,8 @@ def record_keypress(db: Session, call: VoiceCall, digits: str) -> None:
     """'1' = talk to the team: the case goes to the desk. No TMS write is made from a call."""
     from app.services.actions import add_timeline
 
+    if call.digits:  # one keypress per call: a replayed request changes nothing
+        return
     call.digits = digits[:10]
     conv = db.get(Conversation, call.conversation_id) if call.conversation_id else None
     shipment = db.get(Shipment, call.shipment_id)

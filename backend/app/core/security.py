@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import time
 from collections import defaultdict, deque
 
@@ -72,16 +73,38 @@ def check_ops_token(token: str | None, client: str) -> bool:
     return False
 
 
+def _address(value: str) -> str | None:
+    """A normalised address, or None. An IPv6 client controls a whole /64, so it counts as one client."""
+    try:
+        ip = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return None
+    if ip.version == 6:
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network((ip, 64), strict=False))
+    return str(ip)
+
+
 def client_id(request: Request) -> str:
-    """The client's address for the brute-force guard. Behind a reverse proxy (Render) every
-    request comes from the proxy, so with TRUSTED_PROXY_HOPS=n we take the n-th address from the
-    right of X-Forwarded-For: the one our own proxy appended. Entries further left are written
-    by the client and could be forged to dodge the lockout, so they are never used."""
-    hops = get_settings().trusted_proxy_hops
+    """The client's address, for the brute-force guard and the rate limits.
+
+    On Render every request passes through Cloudflare and then Render's own proxies, so the right-hand
+    entries of X-Forwarded-For are proxies shared by all visitors: keying on them would put everyone in one
+    bucket. Cloudflare sends the visitor's address in CF-Connecting-IP and refuses requests that bring their
+    own, so that header (CLIENT_IP_HEADER) is used there.
+    Behind another proxy, TRUSTED_PROXY_HOPS=n takes the n-th address from the right of X-Forwarded-For.
+    Entries further left are written by the client and could be forged, so they are never used."""
+    s = get_settings()
+    if s.client_ip_header:
+        ip = _address(request.headers.get(s.client_ip_header, ""))
+        if ip:
+            return ip
+    hops = s.trusted_proxy_hops
     if hops > 0:
         chain = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
         if len(chain) >= hops:
-            return chain[-hops]
+            return _address(chain[-hops]) or chain[-hops]
     return request.client.host if request.client else "unknown"
 
 

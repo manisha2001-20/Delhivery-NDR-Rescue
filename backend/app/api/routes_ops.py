@@ -20,6 +20,7 @@ from app.api.deps import has_ops_token
 from app.core.config import get_settings
 from app.core.pii import mask_address_line, mask_name, mask_phone, redact_text
 from app.core.security import require_ops_token
+from app.core.text import PlainText, has_control_chars
 from app.database.session import get_db
 from app.integrations.tms.client import TmsError
 from app.models.entities import (
@@ -90,6 +91,8 @@ def health(response: Response, db: Session = Depends(get_db)):
     import time as _t
 
     from app.agents.llm import BREAKER
+    from app.agents.llm import STATUS as LLM_STATUS
+    from app.services.voice import TwilioVoice, get_voice_provider
     from app.core.observability import STATS
     s = get_settings()
     t0 = _t.perf_counter()
@@ -109,16 +112,23 @@ def health(response: Response, db: Session = Depends(get_db)):
         response.status_code = 503
     return {
         "status": status, "time": utcnow().isoformat(), "version": "1.1.0",
+        # the deployed commit, so a deployment can be checked against Git (Render sets RENDER_GIT_COMMIT)
+        "commit": (__import__("os").environ.get("RENDER_GIT_COMMIT") or "")[:12] or None,
         "tms_configured": bool(s.tms_api_key), "llm_enabled": s.llm_enabled,
         "checks": {
             "database": database,
             "tms": {"configured": bool(s.tms_api_key), "base_url": s.tms_base_url,
                     "rate_limit_per_minute": s.tms_rate_limit_per_minute},
-            "llm": {"enabled": s.llm_enabled, "model": s.llm_model if s.llm_enabled else None,
-                    "circuit": BREAKER.status()},
-            "whatsapp": {"configured": s.whatsapp_enabled, "allowlist_size": len(s.whatsapp_allowlist)},
+            "llm": {"enabled": s.llm_enabled and not LLM_STATUS["disabled"],
+                    "model": s.llm_model if s.llm_enabled else None, "circuit": BREAKER.status(),
+                    "disabled_reason": LLM_STATUS["disabled"], "last_error": LLM_STATUS["last_error"],
+                    "config_problems": s.llm_config_problems},
+            "whatsapp": {"configured": s.whatsapp_enabled,
+                         "allowlist_size": len(s.whatsapp_allowlist), "config_problems": s.whatsapp_config_problems},
             "voice": {"provider": s.voice_provider,
-                      "live": s.voice_provider == "twilio" and bool(s.twilio_account_sid)},
+                      # live only when real calls can actually be placed (full Twilio config + https callbacks)
+                      "live": isinstance(get_voice_provider(), TwilioVoice) and not s.twilio_config_problems,
+                      "config_problems": s.twilio_config_problems},
             "jobs": {"enabled": s.enable_background_jobs, **{k: v for k, v in jobs.sync_state.items()}},
         },
         "requests": STATS.snapshot(),
@@ -158,19 +168,35 @@ def metrics_overview(f: "metrics.Filters" = Depends(metric_filters), db: Session
     return metrics.overview(db, f)
 
 
+@router.get("/metrics/business")
+def metrics_business(f: "metrics.Filters" = Depends(metric_filters), scope: str = Query("real", pattern="^(real|all)$"),
+                     db: Session = Depends(get_db)):
+    """The brief's pilot targets, each MET / NOT_MET / INFO / NOT_YET_MEASURABLE, with the data it needs."""
+    from app.services.business import business_targets
+    return business_targets(db, f, scope=scope)
+
+
 @router.get("/metrics/breakdowns")
 def metrics_breakdowns(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
     return metrics.breakdowns(db, f)
 
 
 # ------------------------------------------------------------------ exportable reports (CSV, no PII)
+def _csv_cell(v):
+    """Text that a spreadsheet would run as a formula (=, +, -, @, tab, CR) gets a leading quote. Brand names
+    and reasons come from outside (the TMS, the desk); numbers are left as numbers."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
 def _csv(name: str, header: list[str], rows) -> Response:
     import csv
     import io
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(header)
-    w.writerows(rows)
+    w.writerows([[_csv_cell(v) for v in r] for r in rows])
     return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
@@ -436,17 +462,17 @@ def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = 
 
 
 class TextIn(BaseModel):
-    text: str = Field(min_length=1, max_length=2000)
+    text: PlainText = Field(min_length=1, max_length=2000)
 
 
 class OperatorIn(BaseModel):
-    operator: str = Field(default="desk", max_length=60)
+    operator: PlainText = Field(default="desk", max_length=60)
 
 
 class ActionIn(BaseModel):
     action: str
     payload: dict = Field(default_factory=dict)
-    operator: str = Field(default="desk", max_length=60)
+    operator: PlainText = Field(default="desk", max_length=60)
 
 
 @router.post("/conversations/{cid}/takeover")
@@ -496,6 +522,8 @@ async def operator_action(cid: str, body: ActionIn, db: Session = Depends(get_db
         payload = {"date": d.isoformat(), "slot": payload["slot"], "note": payload.get("note") or "Scheduled by NDR desk"}
     elif body.action == "address_update":
         payload = {k: str(payload.get(k, "")).strip() for k in ("line1", "landmark", "city", "pincode")}
+        if any(has_control_chars(v) for v in payload.values()):
+            raise HTTPException(422, "Address contains control characters")
     elif body.action == "rto":
         payload = {"reason": str(payload.get("reason") or "Customer confirmed refusal")[:200]}
     elif body.action == "prepaid":
@@ -535,7 +563,7 @@ async def simulate_silence(cid: str, db: Session = Depends(get_db), _: str = Dep
 class SandboxNdrIn(BaseModel):
     reason_code: str
     language: str | None = None
-    customer_name: str = Field(default="Demo Customer", max_length=80)
+    customer_name: PlainText = Field(default="Demo Customer", max_length=80)
     channel: str = Field(default="web", pattern="^(web|whatsapp)$")
 
 
@@ -626,8 +654,8 @@ class BrandIn(BaseModel):
     tone: str = Field(pattern="^(friendly|formal)$")
     supported_languages: list[str]
     allowed_actions: list[str]
-    greeting: str = Field(default="", max_length=200)
-    signoff: str = Field(default="", max_length=200)
+    greeting: PlainText = Field(default="", max_length=200)
+    signoff: PlainText = Field(default="", max_length=200)
     voice_calls_enabled: bool = True
 
 

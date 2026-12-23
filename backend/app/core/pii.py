@@ -84,13 +84,28 @@ class PIIFilter(logging.Filter):
             msg = record.getMessage()
         except Exception:  # pragma: no cover
             return True
-        msg = PHONE_RE.sub("[PHONE]", EMAIL_RE.sub("[EMAIL]", msg))
-        record.msg = LOG_PINCODE_RE.sub("[PINCODE]", msg)
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+            # uvicorn's formatter unpacks these five itself, so they are masked in place, not flattened.
+            # The query string is dropped, as in the app's own access log.
+            client, method, path, version, status = record.args
+            record.args = (client, method, _mask_log_text(str(path).split("?", 1)[0]), version, status)
+            return True
+        record.msg = _mask_log_text(msg)
         record.args = None
+        if isinstance(getattr(record, "path", None), str):  # the JSON formatter writes the path separately
+            record.path = EVAL_SECRET_RE.sub(r"\1.***", record.path)
         return True
 
 
 LOG_PINCODE_RE = re.compile(r"(?<![\w-])[1-9]\d{5}(?![\w-])")
+# the secret half of an evaluation conversation id (routes_eval.eval_id) is a credential: never logged
+EVAL_SECRET_RE = re.compile(r"(/api/eval/conversations/[0-9a-f]{8,64})\.[0-9a-f]{16,64}")
+
+
+def _mask_log_text(msg: str) -> str:
+    msg = EVAL_SECRET_RE.sub(r"\1.***", msg)  # first: a hex secret can contain a phone-like digit run
+    msg = PHONE_RE.sub("[PHONE]", EMAIL_RE.sub("[EMAIL]", msg))
+    return LOG_PINCODE_RE.sub("[PINCODE]", msg)
 
 
 def protect_logger(name: str) -> None:
