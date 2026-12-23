@@ -63,6 +63,7 @@ def main() -> int:
     ap.add_argument("--web", required=True)
     ap.add_argument("--snapshot", help="save conversation/shipment counts to this file")
     ap.add_argument("--compare", help="compare with a snapshot saved before a redeploy")
+    ap.add_argument("--commit", help="the Git commit the API should be running (checked against /api/health)")
     a = ap.parse_args()
     api, web = a.api.rstrip("/"), a.web.rstrip("/")
     with httpx.Client(timeout=60, follow_redirects=True) as c:
@@ -72,6 +73,10 @@ def main() -> int:
         db = (h.json().get("checks") or {}).get("database") or {} if h.headers.get("content-type", "").startswith("application/json") else {}
         check(h.status_code == 200 and db.get("dialect") == "postgresql",
               "Readiness on PostgreSQL", f"HTTP {h.status_code}, dialect {db.get('dialect')}, revision {db.get('revision')}")
+        if a.commit:
+            live = (h.json() if h.status_code == 200 else {}).get("commit") or ""
+            check(bool(live) and (a.commit.startswith(live) or live.startswith(a.commit)),
+                  "API runs the expected commit", f"live {live or 'not reported (deployed before /api/health had it)'}")
 
         r = c.get(api + "/api/health/live")
         want = ["x-content-type-options", "x-frame-options", "referrer-policy", "x-request-id"]

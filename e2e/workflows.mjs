@@ -39,6 +39,23 @@ for (const [name, vp] of [['desk', { width: 1440, height: 900 }], ['mob', { widt
 const p = await page({ width: 1440, height: 900 }, TOKEN)
 const step = async (label, fn) => { try { await fn(); log('OK  ', label) } catch (e) { issues.push(`[workflow] ${label}: ${e.message.split('\n')[0]}`); log('FAIL', label) } }
 
+const bizRes = await fetch(API + '/api/metrics/business')
+const tstep = bizRes.status === 404 ? async (label) => log('SKIP', label, '(this API predates /api/metrics/business)') : step
+await tstep('overview: pilot targets card is honest about its data', async () => {
+  for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    const q = await page(vp, null)
+    await q.goto(BASE + '/', { waitUntil: 'networkidle' })
+    await q.getByText('Pilot targets', { exact: true }).waitFor()
+    const biz = await (await fetch(API + '/api/metrics/business')).json()
+    if (!biz.real_world && !(await q.getByText('not real-world performance').count())) throw new Error('sandbox data not labelled as such')
+    for (const m of biz.metrics) {
+      const row = q.getByRole('row', { name: new RegExp(m.label.replace(/[()]/g, '.')) })
+      const want = { MET: 'Met', NOT_MET: 'Not met', INFO: 'Info', NOT_YET_MEASURABLE: 'Not yet measurable' }[m.status]
+      if (!(await row.getByText(want, { exact: true }).count())) throw new Error(`${m.key}: status "${want}" not shown`)
+    }
+    await q.context().close()
+  }
+})
 await step('shipments: filter by reason + search', async () => {
   await p.goto(BASE + '/shipments', { waitUntil: 'networkidle' })
   await p.getByLabel('Reason').selectOption('ADDRESS_ISSUE'); await p.waitForTimeout(600)
@@ -55,29 +72,38 @@ await step('shipment detail opens', async () => {
   await p.goto(BASE + '/shipments', { waitUntil: 'networkidle' })
   await p.locator('tbody tr td a').first().click(); await p.getByText('TMS write-backs').waitFor()
 })
-let convUrl
+let convUrl, planCid
 if (READ_ONLY) {  // an existing conversation that went through confirmation, chosen without writing
   const d = await (await fetch(API + '/api/conversations?page_size=50')).json()
   const c = d.items.find((i) => i.state === 'RESOLVED') || d.items[0]
   convUrl = BASE + '/conversations/' + c.id
 }
+// Write mode follows docs/PRODUCTION_PLAN.md step by step, all on ONE sandbox NDR this run creates (step 0).
+// It never opens an existing conversation, so on production the evaluator's conversations stay untouched.
 const wstep = READ_ONLY ? async (label) => log('SKIP', label, '(writes data; READ_ONLY=1)') : step
+await wstep('plan step 0: create one sandbox NDR (web chat, nothing reaches a person)', async () => {
+  const r = await fetch(API + '/api/sandbox/ndr', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Ops-Token': TOKEN },
+    body: JSON.stringify({ reason_code: 'CUSTOMER_NOT_REACHABLE', language: 'en', customer_name: 'Pilot Check', channel: 'web' }) })
+  if (!r.ok) throw new Error('sandbox NDR not created: ' + r.status)
+  planCid = (await r.json()).conversation_id
+  convUrl = BASE + '/conversations/' + planCid
+})
 await wstep('conversation: take over, desk reply, blocked promise, hand back', async () => {
-  await p.goto(BASE + '/conversations', { waitUntil: 'networkidle' })
-  await p.locator('ul li button').filter({ hasText: 'Waiting for customer' }).first().click()
-  convUrl = p.url()
+  if (!planCid) throw new Error('no plan conversation (step 0 failed)')
+  await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.getByRole('button', { name: 'Take over' }).click()
   await p.getByLabel('Desk reply').waitFor()
   await p.getByLabel('Desk reply').fill('We will give you a 10% discount'); await p.getByRole('button', { name: 'Send', exact: true }).click()
   await p.waitForTimeout(800)
-  await p.getByLabel('Desk reply').fill('Hi, this is the NDR desk. When should we deliver?'); await p.getByRole('button', { name: 'Send', exact: true }).click()
-  await p.getByText('Hi, this is the NDR desk').first().waitFor()
+  await p.getByLabel('Desk reply').fill('Hello, this is the NDR desk checking the console.'); await p.getByRole('button', { name: 'Send', exact: true }).click()
+  await p.getByText('Hello, this is the NDR desk checking the console.').first().waitFor()
   await p.getByRole('button', { name: 'Hand back to AI' }).click(); await p.getByRole('button', { name: 'Take over' }).waitFor()
 })
 await wstep('conversation: simulator customer reply', async () => {
+  if (!planCid) throw new Error('no plan conversation (step 0 failed)')
   await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.locator('summary', { hasText: 'Simulator' }).click()
-  await p.getByLabel('Customer message').fill('tomorrow evening please'); await p.getByRole('button', { name: 'Send', exact: true }).last().click()
+  await p.getByLabel('Customer message').fill('tomorrow evening'); await p.getByRole('button', { name: 'Send', exact: true }).last().click()
   await p.getByText('Just to confirm').first().waitFor({ timeout: 15000 })
 })
 await step('conversation: timeline tab', async () => {
@@ -88,9 +114,20 @@ await step('agent playground', async () => {
   await p.goto(BASE + '/agent', { waitUntil: 'networkidle' })
   await p.getByRole('button', { name: 'Understand' }).click(); await p.getByText('Intent').first().waitFor()
 })
-await wstep('brand save', async () => {
+await wstep('brand save (greeting changed, then restored exactly)', async () => {
+  const before = (await (await fetch(API + '/api/brands')).json()).find((x) => x.name === 'Bewakoof')
+  if (!before) throw new Error('brand Bewakoof not found')
   await p.goto(BASE + '/brands', { waitUntil: 'networkidle' })
-  await p.getByRole('button', { name: 'Save' }).click(); await p.getByText(/saved/).waitFor()
+  await p.getByRole('button', { name: /Bewakoof/ }).first().click()
+  const greeting = p.getByLabel('Greeting line (optional)')
+  await greeting.fill('Pilot check'); await p.getByRole('button', { name: 'Save' }).click(); await p.getByText('Bewakoof saved').first().waitFor()
+  await p.waitForTimeout(500)
+  await greeting.fill(before.greeting || ''); await p.getByRole('button', { name: 'Save' }).click()
+  await p.waitForTimeout(1000)
+  const after = (await (await fetch(API + '/api/brands')).json()).find((x) => x.name === 'Bewakoof')
+  const keys = ['tone', 'supported_languages', 'allowed_actions', 'greeting', 'signoff', 'voice_calls_enabled']
+  const diff = keys.filter((k) => JSON.stringify(before[k]) !== JSON.stringify(after[k]))
+  if (diff.length) throw new Error('brand not restored: ' + diff.join(', '))
 })
 await step('settings unlock with wrong token shows error', async () => {
   const q = await page({ width: 1440, height: 900 }, null)
@@ -103,7 +140,13 @@ await step('overview filters, status tiles and CSV export', async () => {
   await p.goto(BASE + '/', { waitUntil: 'networkidle' })
   await p.getByLabel('Language').selectOption('ta'); await p.waitForURL(/language=ta/)
   await p.getByText('Conversion funnel').waitFor()
-  const href = await p.getByRole('link', { name: 'Export CSV' }).getAttribute('href')
+  // the link re-renders just after the URL changes: wait up to 5 s for it, then fail if it still lacks the filter
+  const exportLink = p.getByRole('link', { name: 'Export CSV' })
+  let href = ''
+  for (const until = Date.now() + 5000; Date.now() < until; await p.waitForTimeout(100)) {
+    href = await exportLink.getAttribute('href')
+    if (href.includes('language=ta')) break
+  }
   if (!href.includes('language=ta')) throw new Error('export ignores filters: ' + href)
   const csv = await (await fetch(href)).text()
   if (!csv.startsWith('conversation_id,awb')) throw new Error('bad csv')
@@ -112,14 +155,25 @@ await step('overview filters, status tiles and CSV export', async () => {
   await p.getByRole('tab', { name: 'Escalated', selected: true }).waitFor()
 })
 
-await wstep('desk call now (simulated) is labelled as not dialled', async () => {
+await wstep('desk call now (simulated) is labelled as not dialled, and the attempt limit holds', async () => {
+  if (!planCid) throw new Error('no plan conversation (step 0 failed)')
   await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.getByRole('tab', { name: 'details' }).click()
-  await p.getByRole('button', { name: 'Call now (simulated)' }).click()
-  await p.getByText('Simulated: call recorded, nothing was dialled').waitFor()
+  const call = p.getByRole('button', { name: 'Call now (simulated)' })
+  for (let i = 0; i < 2; i++) {  // VOICE_MAX_ATTEMPTS = 2 per NDR
+    await call.click()
+    await p.getByText('Simulated: call recorded, nothing was dialled').first().waitFor()
+    await p.waitForTimeout(500)
+  }
   await p.getByText('not placed (simulation)').first().waitFor()
+  await call.click()
+  await p.getByText(/Attempt limit reached \(2 per NDR\)/).first().waitFor()
 })
-
+await wstep('plan step 5: leave the test conversation with the desk', async () => {
+  if (!planCid) throw new Error('no plan conversation (step 0 failed)')
+  const r = await fetch(API + '/api/conversations/' + planCid + '/takeover', { method: 'POST', headers: { 'X-Ops-Token': TOKEN } })
+  if (!r.ok || (await r.json()).mode !== 'human') throw new Error('takeover failed: ' + r.status)
+})
 await step('decision panel shows structured AI decision', async () => {
   await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.getByText('AI decision').first().click()
