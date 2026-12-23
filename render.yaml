@@ -29,7 +29,7 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY    # optional: Claude fallback for unclear messages
         sync: false
-      - key: TRUSTED_PROXY_HOPS   # fallback only: on Render the client IP comes from CF-Connecting-IP
+      - key: TRUSTED_PROXY_HOPS   # client IP for the ops-token lockout = entry Render's proxy appends
         value: "1"
       - key: LOG_FORMAT
         value: json
