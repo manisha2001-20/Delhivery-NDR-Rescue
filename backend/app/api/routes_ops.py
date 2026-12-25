@@ -841,7 +841,9 @@ async def desk_voice_call(cid: str, db: Session = Depends(get_db), actor: Actor 
 
 
 @router.post("/sync")
-async def trigger_sync(background: BackgroundTasks, contact_new: bool = True, _: Actor = Depends(require("supervise"))):
+async def trigger_sync(background: BackgroundTasks, contact_new: bool | None = None, _: Actor = Depends(require("supervise"))):
+    """Reads the NDR feed now. Whether new customers are contacted is decided by AUTO_CONTACT_NEW_NDRS, not by this request;
+    `contact_new=false` imports only, also when automatic contact is on."""
     if jobs.sync_state["running"]:
         return {"started": False, "reason": "already running"}
     background.add_task(jobs.sync_ndrs, contact_new=contact_new)

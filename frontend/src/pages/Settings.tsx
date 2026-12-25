@@ -33,7 +33,7 @@ export default function SettingsPage() {
   })
   const runSync = useMutation({
     mutationFn: () => api.post<{ started: boolean; reason?: string }>('/api/sync'),
-    onSuccess: (r) => { if (r.started) toast.success('Sync started'); else toast.info(r.reason || 'Not started'); qc.invalidateQueries({ queryKey: ['sync'] }) },
+    onSuccess: (r) => { if (r.started) toast.success('Sync started', { description: c?.auto_contact_new_ndrs === false ? 'It imports only: nobody is contacted.' : undefined }); else toast.info(r.reason || 'Not started'); qc.invalidateQueries({ queryKey: ['sync'] }) },
     onError: (e) => toast.error(e.message),
   })
   const sandbox = useMutation({
@@ -62,7 +62,7 @@ export default function SettingsPage() {
           {hasToken && <p className="flex items-center gap-1.5 px-4 pb-4 text-xs text-[#006c10]"><CheckCircle2 className="size-3.5" />Desk actions enabled in this browser</p>}
           </>}
         </Card>
-        <Card title="TMS sync" subtitle="Polls every open NDR page (respecting the rate limit), imports new events and contacts each new customer once.">
+        <Card title="TMS sync" subtitle={`Reads every open NDR page (respecting the rate limit) and imports new events. ${!c ? '' : c.auto_contact_new_ndrs ? 'Automatic contact is on: every NDR without a conversation is contacted once.' : 'Automatic contact is off: nobody is contacted.'}`}>
           <div className="space-y-3 p-4 text-sm">
             {sync.isError ? <ErrorBox error={sync.error} /> : !sync.data ? <Spinner /> : (
               <dl className="grid grid-cols-[120px_1fr] gap-y-1">

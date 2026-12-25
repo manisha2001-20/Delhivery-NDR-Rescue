@@ -91,7 +91,7 @@ All take the same optional filters: `days` (look-back window), `brand`, `languag
 ## Operations
 | Endpoint | Notes |
 |---|---|
-| `POST /api/sync` 🔒 | Poll the TMS NDR feed now (`contact_new=true` to also start conversations) |
+| `POST /api/sync` 🔒 | Poll the TMS NDR feed now. New customers are contacted only if `AUTO_CONTACT_NEW_NDRS` is on; `contact_new=false` imports only, nothing in the request can switch contact on |
 | `GET /api/sync/status` | Last run, result, error |
 | `POST /api/webhooks/tms?token=...` | TMS NDR webhook (token = `TMS_WEBHOOK_TOKEN`); upserts are idempotent |
 | `POST /api/sandbox/ndr` 🔒 | `{"reason_code", "language", "channel": "web"\|"whatsapp"}`: create a real NDR in the TMS sandbox and start the conversation. `whatsapp` (pilot test mode) needs the WhatsApp settings and `PILOT_TEST_PHONE`, and delivers to that number only |

@@ -6,15 +6,15 @@ import asyncio
 import logging
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 
 from app.core.config import get_settings
 from app.database.session import SessionLocal
 from app.integrations.tms.client import TmsError
-from app.models.entities import Conversation, NdrEvent, Tenant, as_utc, utcnow
+from app.models.entities import Conversation, NdrEvent, Shipment, Tenant, as_utc, utcnow
 from app.services import conversations as convs
 from app.services.actions import apply_tms_view
-from app.services.ingest import InvalidNdr, upsert_ndr
+from app.services.ingest import InvalidNdr, upsert_ndr, validate_ndr
 from app.services.tenants import console_tenant, make_client, tenant_api_key
 
 log = logging.getLogger("jobs")
@@ -23,15 +23,39 @@ sync_state: dict = {"running": False, "last_started": None, "last_finished": Non
                     "last_error": None}
 
 
+async def _others_first() -> None:
+    """Called between two records, when nothing is half stored. Without it a page of 50 is stored in one go and nobody else is
+    answered meanwhile: on a small host over a second per page, 40 times in a row, which is how its health check (5 s) can come to fail."""
+    await asyncio.sleep(0)
+
+
+def _settled(db, tenant) -> dict[str, tuple[str, bool]]:
+    """What we hold already: NDR id -> (status, has a conversation). One question per sync instead of five per record; nearly
+    all records are unchanged. Erased customers are left out: their records take the full way, which knows the rules for them."""
+    talked = exists().where(Conversation.ndr_event_id == NdrEvent.id, Conversation.shipment_id == NdrEvent.shipment_id)
+    rows = db.execute(select(NdrEvent.ndr_id, NdrEvent.tms_status, talked).join(Shipment, Shipment.id == NdrEvent.shipment_id)
+                      .where(NdrEvent.tenant_id == tenant.id, Shipment.erased_at.is_(None))).all()
+    db.commit()  # no transaction stays open while we wait for the TMS
+    return {ndr_id: (status, has) for ndr_id, status, has in rows}
+
+
+def _unchanged(raw: dict, settled: dict[str, tuple[str, bool]]) -> bool:
+    status, _ = settled.get(raw["ndr_id"], (None, False))
+    return status is not None and (not raw.get("status") or raw["status"] == status)
+
+
 CLOSED_PER_RUN = 20  # each new closed NDR costs one lookup of the 30 requests a minute; the rest follows in the next run
 
 
 async def _import_closed(db, tenant, client, max_pages: int) -> int:
     """NDRs that were closed before we ever saw them (by another system, or between two runs) are missing from the open
     feed. They are imported with their final status, so that the console holds every NDR; nobody is contacted for them."""
-    new = 0
+    new, settled = 0, _settled(db, tenant)
     async for raw in client.iter_ndr(status="closed", per_page=50, max_pages=max_pages):
+        await _others_first()
         raw = {**raw, "status": "closed"}
+        if raw.get("ndr_id") and _unchanged(raw, settled):
+            continue
         known = db.scalar(select(NdrEvent.id).where(NdrEvent.tenant_id == tenant.id, NdrEvent.ndr_id == raw.get("ndr_id")))
         if known is None and new >= CLOSED_PER_RUN:
             continue
@@ -48,9 +72,10 @@ async def _import_closed(db, tenant, client, max_pages: int) -> int:
 
 
 async def sync_ndrs(*, contact_new: bool | None = None, max_pages: int = 1000) -> dict:
-    """Poll every open NDR page, upsert, and open a conversation for each new one."""
+    """Poll every open NDR page, upsert, and open a conversation for each new one if AUTO_CONTACT_NEW_NDRS allows it.
+    The setting is the limit: a caller can ask for no contact, never for contact while it is off."""
     s = get_settings()
-    contact_new = s.auto_contact_new_ndrs if contact_new is None else contact_new
+    contact_new = s.auto_contact_new_ndrs and contact_new is not False
     if sync_state["running"]:
         return {"skipped": "sync already running"}
     sync_state.update(running=True, last_started=utcnow().isoformat(), last_error=None)
@@ -61,20 +86,25 @@ async def sync_ndrs(*, contact_new: bool | None = None, max_pages: int = 1000) -
         tenant = console_tenant(db)
         if tenant is None:
             raise RuntimeError("TMS_API_KEY is not set")
+        settled = _settled(db, tenant)
         async with make_client(tenant_api_key(tenant)) as client:
             async for raw in client.iter_ndr(status="open", per_page=50, max_pages=max_pages):
+                await _others_first()
                 seen += 1
                 try:
+                    validate_ndr(raw)
+                    if _unchanged(raw, settled) and (settled[raw["ndr_id"]][1] or not contact_new):
+                        continue
                     shipment, ndr, is_new = upsert_ndr(db, tenant, raw, source="poll")
                 except InvalidNdr:
                     invalid += 1
                     continue
                 created += int(is_new)
                 if contact_new and convs.latest_conversation(db, shipment, ndr) is None:
-                    await convs.start_conversation(db, tenant, client, raw["awb"], source="live", ndr_raw=raw,
-                                                   check_shipment=False,
-                                                   channel="whatsapp" if s.whatsapp_enabled else "web")
-                    contacted += 1
+                    _, said, _ = await convs.start_conversation(db, tenant, client, raw["awb"], source="live", ndr_raw=raw,
+                                                                check_shipment=False,
+                                                                channel="whatsapp" if s.whatsapp_enabled else "web")
+                    contacted += bool(said)  # nothing is said to somebody who opted out earlier
             closed = await _import_closed(db, tenant, client, max_pages)
         result = {"seen": seen, "new_ndrs": created, "contacted": contacted, "invalid": invalid, "closed_imported": closed}
         sync_state["last_result"] = result

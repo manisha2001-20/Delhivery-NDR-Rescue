@@ -50,7 +50,7 @@ TMS calls logged in production during verification: 258 × 200, 21 × 500 (sandb
 | `VITE_API_URL` (Vercel, production) | Vercel project | `https://ndr-rescue-api.onrender.com`, baked in at build time |
 
 ### Deployment limitations
-- Free web service sleeps after 15 minutes idle; the first request then takes up to about a minute (observed: 24 s).
+- Free web service sleeps after 15 minutes idle; the first request then takes up to about a minute (observed: 24 s). On 25 Dec Render's health check (5 s) failed shortly after a wake-up and the server was replaced; the likely cause is the sync that starts then. The sync now lets other requests go first and passes over unchanged records. On a copy limited to a tenth of a processor core the slowest health answer during a sync fell from between 2.6 and 4.9 s to 0.6 s (three runs of the old code, two of the new).
 - Free PostgreSQL expires 30 days after creation (around 21 Jan 2027; the exact date is on the database's page in Render), then 14 days of grace before Render deletes it. Upgrade before a long-lived demo.
 - The console was deployed with the Vercel CLI, so pushes to GitHub do not redeploy it until the repository is connected in Vercel (Settings → Git, Root Directory `frontend`).
 - Render application logs were not read by the verification scripts (no dashboard access from the build machine).

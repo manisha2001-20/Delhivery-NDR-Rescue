@@ -158,6 +158,20 @@ describe('Settings: desk access', () => {
     expect(await screen.findByText('sync already running')).toBeTruthy()
   })
 
+  it('sync now says before and after the click whether customers are contacted, and asks for nothing itself', async () => {
+    desk()
+    const api = mockApi(routes({ 'POST /api/sync': { started: true } }))
+    const { unmount } = page(<SettingsPage />)
+    expect(await screen.findByText(/Automatic contact is off: nobody is contacted\./)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Sync now/ }))
+    expect(await screen.findByText('It imports only: nobody is contacted.')).toBeTruthy()
+    expect(api.find('POST', '/api/sync')[0].params.has('contact_new')).toBe(false)
+    unmount()
+    mockApi(routes({ 'GET /api/config': { ...config, auto_contact_new_ndrs: true } }))
+    page(<SettingsPage />)
+    expect(await screen.findByText(/Automatic contact is on: every NDR without a conversation is contacted once\./)).toBeTruthy()
+  })
+
   it('the sandbox simulator creates an NDR with the chosen reason and language and opens it', async () => {
     desk()
     const api = mockApi(routes({ 'POST /api/sandbox/ndr': { awb: 'SBX1', conversation_id: 'c7' } }))
