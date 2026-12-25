@@ -13,6 +13,7 @@ import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 
+from app.agents import everyday, opt_out
 from app.agents import intent_ideas as ideas
 from app.agents import intent_patterns as ip
 from app.agents.dates import next_weekday, today_ist
@@ -28,6 +29,7 @@ HINGLISH_MARKERS = {
     "phir", "ho", "tum", "log", "mat", "bhaiya", "ji", "accha", "acha", "batao", "kaun", "paisa", "wapas",
     "mujhe", "maine", "mera", "meri", "mere", "se", "ne", "baat", "karni", "karna", "kisi", "koi", "aur", "kiya", "paise",
     "nhi", "hoon", "yeh", "baad", "dunga", "pagar", "tankhwah", "hoga", "hogi", "baarish", "barish", "abhi", "karta", "sakta", "pata", "ka", "ki", "ke", "paas", "band", "bekaar", "pagal", "baar", "dimaag",
+    "dusra", "dusre", "dusri", "doosra", "doosre", "doosri", "pe", "pate", "rahunga", "rahungi",
 }
 
 CITIES = {
@@ -377,7 +379,7 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
     u = Understanding(language=lang, intent="unclear")
     flags = u.flags
 
-    if STOP_EXACT.match(raw) or _has(t, STOP_PHRASES) or ip.stop_messages(t) or ideas.ends_messages(t):
+    if STOP_EXACT.match(raw) or _has(t, STOP_PHRASES) or ip.stop_messages(t) or ideas.ends_messages(t) or opt_out.leaves(raw, t) or everyday.STOP_ALONE.match(raw.lower()):
         flags.append("stop")
     if _has(t, ABUSE) and not ideas.ASKS_IF_FRAUD.search(t):
         flags.append("abuse")
@@ -412,7 +414,10 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
     if off_topic_question or _has(t, OFF_TOPIC):
         flags.append("off_topic")
 
-    d, wd = parse_day(t, today)
+    in_reach, away_slots, away_day = everyday.away(t, lambda part: parse_slot(part)[0])
+    d, wd = parse_day(in_reach, today)
+    if away_day and not d:
+        flags.append("other_day")  # "I am not available tomorrow": ask for a day that works
     said = ideas.RULED_OUT.sub(" ", ip.without_greeting(t))
     slot, night = parse_slot(said)
     visits = [x for x in (parse_slot(part)[0] for part in re.split(r"[,.!?;।]+", said) if COME.search(part)) if x]
@@ -430,6 +435,9 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
     if ideas.LATER_ANSWER.search(t) and not _has(t, DELIVERY_CUES):
         d = slot = None  # "I'll confirm by evening" is about the answer, not the delivery
         u.date = u.day_offset = u.weekday_requested = None
+    if slot in away_slots:
+        slot = None  # "not in tomorrow morning": the day is open, that time is not
+        flags.append("other_day")
     u.slot, u.night_requested = slot, night
 
     digit_runs = re.findall(r"(?<![\d-])\d{4,7}(?!\d)", raw)
@@ -439,7 +447,7 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
     if looks_address:
         u.address = parse_address(raw, known_city)
         flags.append("address")
-    elif _has(where, ["address", "pata", "पता", "முகவரி", "house no", "house number", "ghar ka number", "landmark"]) or ideas.HOUSE_NUMBER.search(where) or ideas.DIRECTIONS.search(where) or ideas.NEW_HOME.search(where):
+    elif _has(where, ["address", "pata", "पता", "முகவரி", "house no", "house number", "ghar ka number", "landmark"]) or ideas.HOUSE_NUMBER.search(where) or ideas.DIRECTIONS.search(where) or ideas.NEW_HOME.search(where) or everyday.OTHER_ADDRESS.search(where):
         flags.append("address")  # "The address is wrong": an address intent with no details yet
         if len(digit_runs) == 1:
             u.bare_pincode = digit_runs[0]
@@ -456,9 +464,9 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
     if _has(t, NO) and len(words) <= 4 and "yes" not in flags:
         flags.append("no")
     has_date_or_slot = bool(d or slot or night)
-    if has_date_or_slot and (slot or night or _has(t, DELIVERY_CUES) or ip.AT_HOME.search(t) or ideas.COME_AGAIN.search(t) or ideas.TRY.search(t)):
+    if has_date_or_slot and (slot or night or _has(t, DELIVERY_CUES) or ip.AT_HOME.search(t) or ideas.COME_AGAIN.search(t) or ideas.TRY.search(t) or everyday.IN_THAT_DAY.search(t)):
         flags.append("schedule")
-    if not_today or ip.other_day(t) or ideas.NEXT_DAY.search(t):
+    if "other_day" not in flags and (not_today or ip.other_day(t) or ideas.NEXT_DAY.search(t)):
         flags.append("other_day")
     if ideas.COME_AGAIN.search(t):
         flags.append("again")

@@ -22,7 +22,7 @@ async function page(viewport, token) {
   return p
 }
 
-const ROUTES = ['/', '/shipments', '/conversations', '/agent', '/analytics', '/brands', '/logs', '/settings']
+const ROUTES = ['/', '/shipments', '/chat', '/conversations', '/agent', '/analytics', '/brands', '/logs', '/settings']
 for (const [name, vp] of [['desk', { width: 1440, height: 900 }], ['mob', { width: 390, height: 844 }]]) {
   const p = await page(vp, null)
   for (const r of ROUTES) {
@@ -63,6 +63,156 @@ await step('shipments: filter by reason + search', async () => {
   const awb = await p.locator('tbody tr td a').first().textContent()
   await p.getByLabel('Search').fill(awb); await p.getByLabel('Search').press('Enter'); await p.waitForTimeout(600)
   if ((await p.locator('tbody tr').count()) !== 1) throw new Error('search did not narrow to 1')
+})
+await step('shipments: record source column and filter', async () => {
+  if (!(await fetch(API + '/api/data/summary')).ok) return  // an API older than this console
+  await p.goto(BASE + '/shipments?origin=dataset', { waitUntil: 'networkidle' })
+  const pills = await p.locator('tbody tr td:nth-child(2)').allTextContents()
+  if (!pills.length || pills.some((t) => t !== 'Dataset')) throw new Error('wrong sources: ' + pills.slice(0, 3))
+})
+await step('counts on the page equal the API: events, shipments, conversations, scenarios', async () => {
+  const r = await fetch(API + '/api/data/summary'); if (!r.ok) return
+  const d = await r.json(); const f = (n) => n.toLocaleString('en-IN')
+  await p.goto(BASE + '/', { waitUntil: 'networkidle' })
+  for (const [name, n] of [['NDR events', d.ndr_events], ['Shipments', d.shipments], ['Evaluation scenarios', d.scenarios.total]]) {
+    const got = await p.locator('dl div', { has: p.getByRole('link', { name, exact: true }) }).locator('dd > span').first().textContent()
+    if (got !== f(n)) throw new Error(name + ': ' + got + ' shown, ' + f(n) + ' counted')
+  }
+  const c = d.conversations, shown = await p.getByTestId('conversation-counts').textContent()
+  const total = c.operational + (c.simulation || 0) + c.evaluation + c.demo
+  for (const t of [`Total conversations${f(total)}`, `Operational conversations${f(c.operational)}`, `Simulated demo conversations${f(c.simulation || 0)}`, `Evaluation conversations${f(c.evaluation)}`]) if (!shown.includes(t)) throw new Error(`${t} not in ${shown}`)
+  await p.goto(BASE + '/shipments', { waitUntil: 'networkidle' })
+  await p.getByText('of ' + f(d.ndr_events) + ' shipments · page 1').waitFor()
+  await p.goto(BASE + '/analytics', { waitUntil: 'networkidle' })
+  await p.getByText(f(d.scenarios.total) + ' scenarios').waitFor()
+})
+await step('shipments: every workflow count equals the records behind it, on all pages', async () => {
+  const r = await fetch(API + '/api/workflow/summary'); if (!r.ok) return
+  const d = await r.json()
+  if (Object.values(d.links).some(Boolean)) throw new Error('wrong links: ' + JSON.stringify(d.links))
+  for (const [status, n] of Object.entries(d.statuses.operational)) {
+    if (!n) continue
+    const last = Math.ceil(n / 25)
+    await p.goto(BASE + `/shipments?workflow=${status}&scope=operational&page=${last}`, { waitUntil: 'networkidle' })
+    await p.getByText(`of ${n.toLocaleString('en-IN')} shipments · page ${last} of ${last}`).waitFor()
+    const rows = await p.locator('tbody tr').count()
+    if (rows !== n - (last - 1) * 25) throw new Error(`${status}: ${rows} rows on the last page of ${n}`)
+  }
+})
+await step('shipment without a conversation: next step prepared, nothing sent', async () => {
+  const q = API + '/api/shipments?workflow=AWAITING_CONTACT&scope=operational&page_size=1'
+  const before = await (await fetch(q)).json(); if (!before.items?.[0]?.workflow) return
+  await p.goto(BASE + '/shipments/' + before.items[0].awb, { waitUntil: 'networkidle' })
+  await p.getByText(/^Prepared first message/).waitFor(); await p.getByText('Customer not contacted yet.').waitFor()
+  await p.goto(BASE + '/agent', { waitUntil: 'networkidle' })
+  await p.getByText(before.total.toLocaleString('en-IN') + ' ready').waitFor()
+  if ((await (await fetch(q)).json()).total !== before.total) throw new Error('looking changed the queue')
+})
+await step('overview: workflow figures equal the API, one column per kind of conversation', async () => {
+  const r = await fetch(API + '/api/workflow/summary'); const d = r.ok ? await r.json() : {}; if (!d.writebacks) return
+  await p.goto(BASE + '/', { waitUntil: 'networkidle' })
+  const t = p.getByRole('region', { name: 'Workflow figures' }); await t.waitFor()
+  const f = (n) => n.toLocaleString('en-IN'), parts = ['operational', 'simulation', 'evaluation']
+  for (const [name, get] of [['Conversations started', (x) => d.conversations[x]], ['Resolved', (x) => d.statuses[x].RESOLVED], ['Escalated', (x) => d.statuses[x].ESCALATED],
+    ['Opted out', (x) => d.statuses[x].OPTED_OUT], ['TMS write-backs confirmed', (x) => d.writebacks[x].succeeded], ['TMS write-backs refused', (x) => d.writebacks[x].failed]]) {
+    const cells = await t.getByRole('row', { name: new RegExp('^' + name) }).getByRole('cell').allTextContents()
+    if (cells.join() !== parts.map((x) => f(get(x))).join()) throw new Error(`${name}: ${cells.join()}`)
+  }
+})
+await step('overview: demo coverage equals the API and says that it is simulated', async () => {
+  const r = await fetch(API + '/api/workflow/summary'); const c = (r.ok ? await r.json() : {}).coverage; if (!c) return
+  await p.goto(BASE + '/', { waitUntil: 'networkidle' })
+  await p.getByText(/Demo conversations are simulated.*Nobody was messaged/).waitFor()
+  const f = (n) => n.toLocaleString('en-IN')
+  await p.getByText(`${f(c.covered)} of ${f(c.eligible)} eligible shipments have a demo conversation`).waitFor()
+  for (const [name, n] of [['Eligible', c.eligible], ['Not eligible', c.ineligible], ['Demo conversations', c.conversations], ['Demo completed', c.completed], ['Demo pending', c.pending], ['Demo escalated', c.escalated], ['Duplicate or invalid', c.duplicates + c.invalid]]) {
+    const v = await p.locator('dt', { hasText: new RegExp(`^${name}$`) }).locator('xpath=following-sibling::dd').textContent()
+    if (v !== f(n)) throw new Error(`${name}: ${v}, API ${n}`)
+  }
+  for (const [group, n] of [['resolved', c.completed], ['pending', c.pending], ['escalated', c.escalated]]) {
+    const total = (await (await fetch(API + `/api/conversations?scope=simulation&group=${group}&page_size=1`)).json()).total
+    if (total !== n) throw new Error(`${group}: list ${total}, card ${n}`)
+  }
+})
+await step('conversations: the demo tab holds every simulated one, and each opens on its own shipment', async () => {
+  const get = async (q) => (await fetch(API + q)).json()
+  const { total } = await get('/api/conversations?scope=simulation&page_size=1'); if (!total) return
+  const last = Math.ceil(total / 50), f = total.toLocaleString('en-IN')
+  await p.goto(BASE + '/conversations', { waitUntil: 'networkidle' })
+  await p.getByRole('button', { name: 'Demo ' + f, exact: true }).click(); await p.waitForURL(/scope=simulation/); await p.getByText('Simulated customers. Nobody was messaged.').waitFor()
+  if (last > 1) await p.getByText('Page 1 of ' + last).waitFor()
+  for (const group of ['Resolved', 'Pending', 'Escalated']) {
+    await p.getByRole('tab', { name: group }).click(); await p.waitForLoadState('networkidle'); await p.waitForTimeout(400)
+    const item = p.locator('ul li button').first(); if (!await item.count()) continue
+    await item.click(); await p.waitForURL(/conversations\/\w+/); const id = p.url().match(/conversations\/(\w+)/)[1]
+    const c = await get('/api/conversations/' + id), s = c.shipment; if (!s.ndr_id) return // an older API
+    const row = (await get('/api/shipments?search=' + s.awb)).items[0]
+    if (row.ndr_id !== s.ndr_id || row.conversation_id !== id) throw new Error('not the conversation of ' + s.awb)
+    await p.getByRole('tabpanel', { name: 'Details' }).getByText(s.ndr_id).waitFor()
+    if (await p.getByRole('region', { name: 'Messages' }).locator('p.break-words').count() !== c.messages.length) throw new Error('messages of ' + s.awb)
+    if (await p.getByRole('region', { name: 'TMS write-back' }).locator('li').count() !== c.actions.length) throw new Error('writes of ' + s.awb)
+    await p.screenshot({ path: `${OUT}/demo_${group}.png` })
+  }
+})
+await step('shipments: date range filters the list, its last page and the CSV export alike', async () => {
+  const india = (t) => new Date(new Date(t).getTime() + 5.5 * 3600e3).toISOString().slice(0, 10)
+  // a day that is over: today still gets new NDRs
+  const all = await (await fetch(API + `/api/shipments?page_size=1&to=${india(Date.now() - 864e5)}`)).json(); if (!all.items[0]?.workflow) return
+  const day = india(all.items[0].attempted_at), q = `from=${day}&to=${day}`
+  const { total } = await (await fetch(API + `/api/shipments?page_size=1&${q}`)).json()
+  if (!total || total >= (await (await fetch(API + '/api/shipments?page_size=1')).json()).total) return // an older API ignores the dates
+  const last = Math.ceil(total / 25)
+  await p.goto(BASE + `/shipments?${q}&page=${last}`, { waitUntil: 'networkidle' })
+  await p.getByText(`of ${total.toLocaleString('en-IN')} shipments · page ${last} of ${last}`).waitFor()
+  if (await p.getByLabel('Failed from').inputValue() !== day) throw new Error('date field')
+  const csv = await (await fetch(await p.getByRole('link', { name: 'Export CSV' }).getAttribute('href'))).text()
+  if (csv.trim().split('\n').length !== total + 1) throw new Error('CSV rows ' + (csv.trim().split('\n').length - 1) + ' of ' + total)
+})
+const chats = [
+  ['English', 'I am available tomorrow', ['evening', 'Yes, correct'], 'Re-attempt booked: confirmed'],
+  ['Hinglish', 'Main online pay karunga', ['Haan, sahi hai'], 'Switched to prepaid: confirmed'],
+  ['Hindi', 'शिपमेंट वापस कर दीजिए', ['हाँ, सही है'], 'RTO confirmed: confirmed'],
+  ['Tamil', 'வேறு முகவரிக்கு டெலிவரி செய்யுங்கள்', ['Flat 12, Lake View Road, near City Park, 560038', 'ஆமாம்'], 'Address fixed: confirmed'],
+  ['English', 'STOP', [], 'Opted out: confirmed'],
+]
+const openChat = async () => {
+  await p.goto(BASE + '/chat', { waitUntil: 'networkidle' })
+  await p.getByRole('main').getByRole('combobox', { name: 'NDR reason' }).selectOption('COD_NOT_READY'); await p.waitForLoadState('networkidle'); await p.waitForTimeout(500)
+  await p.getByRole('button', { name: /^DLV/ }).first().click()
+  await p.getByRole('button', { name: 'Open the chat' }).click()
+  await p.getByRole('group', { name: 'Example answers' }).waitFor({ timeout: 60000 })
+}
+const answer = async (t) => {
+  const log = p.getByRole('log').locator('p.break-words'), before = await log.count()
+  await p.getByRole('button', { name: t, exact: true }).click()
+  await p.waitForFunction((n) => document.querySelectorAll('[role=log] p.break-words').length > n && !document.querySelector('[role=log] [role=status]'), before + 1, { timeout: 90000 })
+}
+if (!READ_ONLY && ![404, 405].includes((await fetch(API + '/api/shipments/x/simulation', { method: 'POST' })).status)) {
+  for (const [lang, first, rest, result] of chats) await step(`customer chat, ${lang}: "${first}" -> ${result}`, async () => {
+    await openChat()
+    await p.getByRole('group', { name: 'Language of the examples' }).getByRole('button', { name: lang, exact: true }).click()
+    await answer(first)
+    if (rest.length && await p.getByText(/: confirmed$/).count()) throw new Error('written before the customer agreed')
+    for (const t of rest) await answer(t)
+    await p.getByText(result, { exact: true }).waitFor({ timeout: 20000 })
+    await p.screenshot({ path: `${OUT}/chat_${lang}_${chats.findIndex((c) => c[1] === first)}.png` })
+  })
+  await step('customer chat: unclear answers are asked again, then the desk gets it', async () => {
+    await openChat()
+    await p.getByRole('group', { name: 'Language of the examples' }).getByRole('button', { name: 'English', exact: true }).click()
+    for (let i = 0; i < 3; i++) await answer('Hmm, maybe')
+    await p.getByText('None. The desk takes over.').waitFor()
+    await p.getByText('None. Nothing is written before the customer agrees.').waitFor()
+  })
+}
+await step('conversations: tests are kept apart from customers', async () => {
+  const r = await fetch(API + '/api/data/summary'); if (!r.ok) return
+  const d = (await r.json()).conversations
+  await p.goto(BASE + '/conversations', { waitUntil: 'networkidle' })
+  await p.getByRole('button', { name: 'Operational ' + d.operational }).waitFor()
+  await p.getByRole('button', { name: 'Evaluation ' + d.evaluation }).click(); await p.waitForURL(/scope=evaluation/); await p.waitForTimeout(600)
+  const rows = await p.getByRole('region', { name: 'Conversation list' }).locator('li').count()
+  if (rows !== Math.min(50, d.evaluation)) throw new Error(rows + ' rows for ' + d.evaluation)
 })
 await step('shipments: next page', async () => {
   await p.goto(BASE + '/shipments', { waitUntil: 'networkidle' })
@@ -186,6 +336,8 @@ await step('mobile: drawer menu opens and navigates', async () => {
   await q.getByRole('dialog').getByRole('link', { name: 'Analytics' }).click(); await q.waitForURL(/analytics/)
   if (await q.getByRole('dialog').count()) throw new Error('drawer did not close')
   await q.goto(BASE + '/conversations', { waitUntil: 'networkidle' })
+  const tests = q.getByRole('button', { name: /^(Demo|Evaluation) [1-9]/ })  // the customer list may be empty
+  if (await tests.count()) await tests.first().click()
   await q.locator('ul li button').first().click()
   await q.getByRole('link', { name: 'Back to conversations' }).waitFor()
   const w = await q.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (w > 2) throw new Error('overflow ' + w)
@@ -198,7 +350,7 @@ await step('AWB jump box opens shipment', async () => {
   await p.goto(BASE + '/', { waitUntil: 'networkidle' })
   const awb = await (await fetch(API + '/api/shipments?page_size=1')).json().then((d) => d.items[0].awb)
   await p.getByLabel('Jump to AWB').fill(awb); await p.getByLabel('Jump to AWB').press('Enter')
-  await p.getByText('TMS write-backs').waitFor()
+  await p.getByRole('heading', { name: awb }).waitFor(); await p.getByRole('heading', { name: 'TMS write-backs' }).waitFor()
 })
 await p.screenshot({ path: `${OUT}/final.png` })
 await browser.close()

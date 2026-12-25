@@ -9,6 +9,7 @@ from fastapi.responses import PlainTextResponse
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.security import same_secret
 from app.database.session import get_db
 from app.integrations.whatsapp.cloud import parse_webhook, verify_signature
 from app.services import channels
@@ -27,8 +28,7 @@ def _enabled() -> None:
 def verify(mode: str = Query("", alias="hub.mode"), token: str = Query("", alias="hub.verify_token"),
            challenge: str = Query("", alias="hub.challenge")):
     _enabled()
-    import hmac
-    if mode == "subscribe" and hmac.compare_digest(token, get_settings().whatsapp_verify_token):
+    if mode == "subscribe" and same_secret(token, get_settings().whatsapp_verify_token):
         return challenge
     raise HTTPException(403, "verification failed")
 

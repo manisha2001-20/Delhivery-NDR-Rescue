@@ -10,10 +10,10 @@ Status of every requirement, with the evidence an evaluator can check. Last upda
 |---|---|
 | TMS integration and write-backs (M2, M4) | **Live-tested** against the Delhivery TMS sandbox (9/9) |
 | Conversation agent, 4 languages (M3) | **Implemented + tested**: 300/300 gold; unseen: 145/160 mixed messages, 190/240 and 168/240 mostly answers to a proposal, 0 wrong yeses; also driven live through the sandbox |
-| Operations console (M5) | **Implemented + tested**: 17/17 browser workflows, no axe-core WCAG 2.1 AA violations |
+| Operations console (M5) | **Implemented + tested**: 32/32 browser workflows, no axe-core WCAG 2.1 AA violations |
 | Safety (M6) | **Implemented + tested** |
 | Discovery (M1) | Done: [discovery.md](discovery.md) |
-| PostgreSQL + migrations | **Implemented + tested** on PostgreSQL 16.2 (9,454 tests, migrations up/down/up) |
+| PostgreSQL + migrations | **Implemented + tested** on PostgreSQL 18.4 (10,353 tests) and 16.2 (10,210 at the time), migrations up/down/up |
 | Evaluation harness (G1), brand settings (G2) | **Implemented + tested** |
 | Claude fallback | **Mock-tested, not live.** Failure path live-tested against the real endpoint (rejected key). Not configured in production (`/api/health`: llm disabled). Accuracy with a real key: **pending** (needs a key and credits) |
 | WhatsApp Business Cloud API | **Mock-tested, not live.** Credential check reaches the real Graph API. Not configured in production (`/api/health`: whatsapp not configured). Real message: **pending** (needs a Meta app; the deployment now exists for the webhook) |
@@ -71,13 +71,14 @@ Overview (all nine required metrics plus funnel, trends, language/brand performa
 | Protect API keys | env only, Fernet at rest, never logged; secret scan before every push |
 | Validate customer input | dates, slots, pincodes (format + serviceability) before any write |
 | Prompt injection | `test_prompt_injection_is_just_text`, `test_injection_cannot_trigger_writes`, `test_injection_right_after_the_opener_writes_nothing` |
+| Personal accounts, roles, audit log, erasure ([SECURITY.md](SECURITY.md)) | `test_staff_access.py`, `test_privacy_retention.py`, `e2e/security.mjs` |
 | Server-side authorisation | `test_mutations_require_ops_token`, `test_console_reads_are_pii_masked_unless_token`, lockout tests |
 
 ## Good-to-have and bonus
 | Item | Status |
 |---|---|
 | G1 evaluation harness: overall, per-language, per-outcome accuracy, confusion matrix, failures, cost per rescue | Done (`scripts/run_eval.py`, Analytics page, `eval_reports/*.json`) |
-| G2 brand configuration | Done (tone, languages, allowed actions, greeting, sign-off, voice toggle; promise-checked) |
+| G2 brand configuration | Done (tone, languages, allowed actions, greeting, sign-off, voice toggle; promise-checked). Tone, languages and sign-off reach the customer only since 25 Dec 2026; earlier versions stored and showed them without using them. An action that is off is not offered in any reply and not carried out by the agent, the desk or the recovery job |
 | B1 voice calls | Mock-tested (Twilio) and simulated mode; real call pending |
 | B2 pincode serviceability | Done (validated against the TMS before writing) |
 | B3 native-script Hindi and Tamil | Done |
@@ -140,7 +141,55 @@ Why the backend count moved from 193 to 2,593: the requirements audit (23 Dec) a
 
 Defects found: none in the application. In the tests: 4 backend voice tests that failed between 00:00 and 09:00 IST (quiet hours only half disabled; fixed by also setting the end hour), and two in the browser tests, all fixed (details in [TESTING.md](TESTING.md) § 6): a CSV-link check that ran before React re-rendered, and a call check that reused a conversation whose attempt limit earlier runs had used. Integrations stay **mocked**: `scripts/integration_check.py` reports no Claude, WhatsApp or Twilio credentials, and production `/api/health` shows the LLM disabled, WhatsApp not configured and voice simulated.
 
-## Last defect fixes (24 Dec 2026)
+## Opt-outs, dashboard figures and demo records (25 Dec 2026)
+
+**Opt-outs.** We wrote 60 new ways to say "stop messaging me"; 21 were missed, among them STOP in Hindi and Tamil script. Fixed in `app/agents/opt_out.py`, tested in four languages together with look-alikes ("stop the return", "message me on this number"). Still read as an opt-out, on the safe side: "don't text me at night".
+
+**Plain yeses.** More reasons behind a yes are known ("haan, book kar do", "yes, no cash at home"). Each counts for its own action only; "yes, book it" never confirms a return.
+
+**Dashboard defects fixed.**
+- NDR total, failure reasons and write-backs ignored the filters although the page said they apply. They follow them now, and the shipment list gives the same counts.
+- The inbox showed the first 100 conversations only. It has pages, a source filter, and keeps the filters of the Overview tile that opened it.
+- **Two dataset events were missing.** The sync read open NDRs only, so events closed before the first import never arrived. It now imports closed ones too, with their TMS status, and contacts nobody for them. An empty PostgreSQL database with a new sandbox key received 2,000 of 2,000, same content as the file (`scripts/check_dataset.py`).
+- **Tests counted as customers.** The 9 live conversations are gold scenarios replayed through the evaluation API. The Overview, the inbox and the exports now show customers by default; evaluation and demo records have their own view.
+- Every NDR shows its source: dataset, evaluation, sandbox, live or demo. The Overview counts NDR events, shipments, conversations and evaluation scenarios separately. Analytics lists the 300 scenarios, read from their file.
+- The shipment list can be exported (no personal data). "Back" in the inbox keeps the filters.
+- The Overview says how many NDRs nobody has contacted, and why. Test conversations show no resolution time (it was "0s").
+
+**Why the live console shows 2,031 NDRs and 9 conversations.** Automatic contact is off there on purpose: the sync imports NDRs and messages nobody. The 9 conversations came from a test of the evaluation API on 22 Dec. The sandbox feed does not change, so later syncs find 0 new NDRs. 2,031 = 1,998 of the 2,000 dataset events + 33 created by tests (9 through the evaluation API, 24 in the sandbox). The next release adds the two missing ones: 2,033.
+
+**Demo records.** `scripts/import_demo.py` can fill a console with 324 labelled conversations, see [data/README.md](../data/README.md#demo-records). They are not in the live database. They never count as pilot results.
+
+**Shipments and the workflow.** Every shipment is linked to its NDR by AWB, in the database. What was missing was a view of it: the console showed "Not contacted" and nothing more. Each NDR now has one status (NDR detected, awaiting contact, conversation started, awaiting customer response, resolved, RTO confirmed, escalated, opted out), a next action and, before the first contact, the prepared message. The AI Agent page lists the NDRs the agent may start with. No conversation is created by looking. Two gaps in the start of a conversation were closed: the desk could start one for an NDR that the TMS had already closed, and two starts at the same moment could each open a conversation.
+
+**The customer chat.** Any eligible NDR can be opened in a chat page and answered as its customer. It runs the same agent, rules and TMS write as an operational conversation, and is stored as a simulation, in its own column everywhere. It only works against the TMS sandbox. Building it exposed gaps that are now closed:
+- Some everyday answers were not understood: "Please return the shipment", "मैं कल उपलब्ध हूँ", "दूसरे पते पर", "நான் நாளை இருப்பேன்", and "stop" in Hindi and Tamil words.
+- "I am not available tomorrow" was taken as a wish for tomorrow (a yes was still needed). It now asks for a day that works.
+- A write counted as done on any 200. Now the TMS's answer, or the shipment itself, must show the change.
+- The recovery job could re-send a write that another request was still sending. The TMS recognised the key, so nothing was booked twice.
+- A new address typed in a chat was readable without the ops token; only the address on file was masked. Both are masked now.
+- An address in Latin letters switched a Tamil or Hindi chat to English.
+
+**Demo coverage.** `scripts/demo_coverage.py` was run on 24 Dec 2026 on a local database and its own sandbox account: 2,000 of 2,000 dataset NDRs were eligible, and each has one simulated conversation on its own AWB and NDR event (100%). 1,581 ended with a write that the TMS confirmed, 171 wait for the customer, 248 are with the desk. Four writes met a network failure; they went through later with the same key. Customers were simulated and their wishes were chosen by a script, so this shows coverage of the workflow and is no rescue rate. The database is not in Git and nothing was imported into production.
+
+**Checks at that point.** Backend 10,319 passed on SQLite and on PostgreSQL (95% coverage), 0 failed, 0 skipped; fresh copy of the files to be published 5,244 passed, 0 skipped; gold 300/300; TMS sandbox 36/36; frontend 176, lint, types and build clean; browser workflows 32/32 and security steps 13/13; no accessibility violations; database 0 orphans, 0 duplicates; 167 dashboard figures compared with the lists behind them, 0 differences.
+
+## Console and security gaps closed (M5, M6; 25 Dec 2026)
+
+Each gap was shown by a failing test first (`backend/tests/test_m5_m6.py`), then fixed.
+
+| Gap | Now |
+|---|---|
+| `/api/metrics/overview`, the breakdowns and the CSV reports, asked without a scope, counted evaluation and simulated conversations as contacted customers | Without a scope only conversations with customers count; the console calls the others "Conversations opened" |
+| The system logs were open to visitors in the `masked` view and to every role | Supervisor or administrator only, in every view |
+| A customer's STOP and the AI's write-backs were on the timeline but not in the audit log | Recorded with actor, record, time and outcome |
+| Audit entries could be changed by the owner of the database, whose rights the live server still uses | Migration 0004: the database refuses to change, delete or empty them |
+| An AI answer under way could overwrite a takeover; two agents could act on the same conversation | A takeover waits for the answer; one owner at a time, a supervisor may step in |
+| The sync status showed the raw error text | The kind of error only |
+
+**Checks on this version (25 Dec 2026).** Backend 10,353 passed on SQLite and on PostgreSQL 18.4 (95% coverage), 0 failed, 0 skipped; fresh copy of the files to be published 5,278 passed, 0 skipped; console 183, types and build clean; browser workflows 32/32, security steps 18/18, 17/17 role steps with the restricted database user; no accessibility violations on 24 views; 42 dashboard figures equal to plain SQL; on a restored production backup the overview shows 0 customers contacted and 9 evaluation conversations. These are local results. They hold for the public site only once `/api/health` there reports revision `0004`.
+
+## Defect fixes before that (25 Dec 2026)
 
 The 25 open misses of v9, v11, v14, v15, v16 and v17 were read one by one.
 
@@ -154,7 +203,7 @@ The 25 open misses of v9, v11, v14, v15, v16 and v17 were read one by one.
 
 **Checks on this version.** Backend 9,454 passed on SQLite and on PostgreSQL (93% coverage), 0 failed, 0 skipped; fresh copy of the files to be published 4,379 passed, 0 skipped; TMS sandbox 36/36; frontend 126, lint, types and build clean; browser workflows 17/17; no accessibility violations; database 0 orphans, 0 duplicates.
 
-## Evaluation round before that (24 Dec 2026)
+## Evaluation round before that (25 Dec 2026)
 
 **What changed.** Everyday words that were missing in all four languages (dates, opt-outs, address changes, asking for a person). A plain "no" with a reason is a no to the proposal, not to the parcel. A yes may name the action, give a known reason and say thanks in one message. The consent rule is still an allow-list: anything unknown after the yes is asked again.
 
@@ -447,7 +496,7 @@ Nothing was committed, pushed or deployed. Production was only read; no message 
 | Suite | Discovered | Passed | Failed | Skipped |
 |---|---|---|---|---|
 | Backend, SQLite (coverage 92 %: 4,029 statements, 314 not run) | 2,680 | 2,680 | 0 | 0 |
-| Backend, PostgreSQL 16.2 | 2,680 | 2,680 | 0 | 0 |
+| Backend, PostgreSQL 18.4 | 2,680 | 2,680 | 0 | 0 |
 | of which the 300 gold conversations, one test each (TMS test double) | 300 | 300 | 0 | 0 |
 | of which the 2,000 NDR events, one test each, plus 4 dataset checks | 2,004 | 2,004 | 0 | 0 |
 | The 300 gold conversations on the real TMS sandbox (final code) | 300 | 300 | 0 | 0 |
@@ -491,7 +540,7 @@ Nothing was committed, pushed or deployed; production was only read.
 | Suite | Discovered | Passed | Failed | Skipped |
 |---|---|---|---|---|
 | Backend, SQLite (coverage 92 %) | 2,662 | 2,662 | 0 | 0 |
-| Backend, PostgreSQL 16.2 | 2,662 | 2,662 | 0 | 0 |
+| Backend, PostgreSQL 18.4 | 2,662 | 2,662 | 0 | 0 |
 | of which the 300 gold conversations, one test each | 300 | 300 | 0 | 0 |
 | Frontend (Vitest) | 42 | 42 | 0 | 0 |
 | Browser workflows, isolated stack (desktop + phone) | 15 | 15 | 0 | 0 |

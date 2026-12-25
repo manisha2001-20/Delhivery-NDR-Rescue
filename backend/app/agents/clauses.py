@@ -46,8 +46,18 @@ _STAY_HI = r"(?:होंगी|रहेंगी|रहूँगा|रहू�
 _WHO_HING = r"(?:(?:main|mai|hum|mummy|papa|bhai|behen|wife|husband|beta|beti|koi|maa|didi|saas|dadi|dada|nani|padosi)\s+)"
 _WHO_HI = r"(?:(?:मैं|हम|मम्मी|पापा|भाई|बहन|पत्नी|पति|बेटा|बेटी|माँ|कोई|दादी|दादा|बहू|चाचा|पड़ोसी|सास|ससुर|भाभी)\s+)"
 _WHO_TA = r"(?:அம்மா|அப்பா|அண்ணன்|தம்பி|அக்கா|தங்கச்சி|மனைவி|பையன்|பொண்ணு|யாராவது|பாட்டி|தாத்தா|மாமியார்|மாமனார்|நான்|நாங்க)"
+_STOPS = r"(?=\s*(?:[,.!;।]|$))"  # nothing may follow in the same clause
 SUPPORTS = {
     "reattempt": _reasons(  # somebody will be there and take it
+        # the booking itself, said again: "sahi hai, book kar do". It has to end there: not "book kar do ek cab"
+        r"\b(?:please\s+|pls\s+)?(?:book|fix|schedule|lock)\s+(?:it|that|this|(?:that|this|the)\s+(?:slot|time|day|visit|delivery))(?:\s+(?:in|please|then))?" + _STOPS,
+        r"\b(?:slot\s+|delivery\s+)?(?:book|fix|schedule|lock)\s+(?:kar\s*(?:do|dijiye|dena|dijiyega|den)|karo|kijiye|karwa\s+do)" + _STOPS,
+        r"(?:स्लॉट\s+)?(?:बुक|फिक्स|फ़िक्स|शेड्यूल)\s+(?:कर\s*(?:दो|दीजिए|दीजिये|देना|दें)|करो|कीजिए)" + _STOPS,
+        r"(?:புக்|ஃபிக்ஸ்|பிக்ஸ்|ஷெட்யூல்)\s+(?:பண்ணுங்க|பண்ணிடுங்க|பண்ணிருங்க|செய்யுங்க|பண்ணு)" + _STOPS,
+        # it is wanted soon
+        r"\b(?:i|we)\s+(?:really\s+)?need\s+(?:it|this)\s+(?:urgently|asap|soon|quickly|badly|fast)" + _STOPS + r"|\b(?:it's|it\s+is)\s+urgent" + _STOPS,
+        r"\b(?:mujhe\s+|humein\s+)?(?:ye\s+|yeh\s+)?(?:jaldi|urgent|zaroori)\s+(?:se\s+)?(?:chahiye|hai)(?:\s+(?:mujhe|hai))?" + _STOPS, r"(?:मुझे\s+|हमें\s+)?(?:जल्दी|अर्जेंट)\s+(?:चाहिए|है)" + _STOPS, r"(?:எனக்கு\s+)?(?:சீக்கிரம்|அவசரமா)\s+வேணும்" + _STOPS,
+        r"\b(?:mummy|mumma|maa|papa|bhai|behen|didi|wife|husband|biwi|padosi|watchman|guard|koi)\s+(?:bhi\s+)?le\s+(?:lengi|lenge|lega|legi)" + _STOPS,
         # what it is needed for until then
         r"\b(?:i've\s+|i\s+have\s+|we've\s+|we\s+have\s+)?been\s+(?:wearing|using|managing|making\s+do|living|waiting|walking)\s+(?:with\s+|without\s+|for\s+|in\s+)?" + gap(4, "nobody|no|not") + r"(?:for\s+)?(?:a|two|three|\d|many|several)?\s*(?:days|weeks?|months?|ages)\b",
         # how to get up to the flat
@@ -78,6 +88,7 @@ SUPPORTS = {
         r"\b(?:been\s+(?:waiting|asking|looking\s+forward)|(?:is|are|am|'m|'s)\s+(?:waiting|excited|eager))\s+(?:for|about)\s+(?:it|this|the\s+\w+)\b|\b(?:kab\s+se|itne\s+din\s+se|kitne\s+din\s+se)\s+" + gap(2) + r"(?:intezaar|intezar|wait|raah)\b(?:\s+(?:dekh|kar)\s+(?:raha|rahi|rahe)\s+(?:hu|hoon|hun|hain|the|tha|thi))?|कब\s+से\s+(?:राह\s+देख|इंतज़ार\s+कर|इंतजार\s+कर)\s+(?:रहा|रही|रहे)\s+(?:हूँ|हूं|हैं|था|थी)|(?:எத்தனை\s+நாளா|ரொம்ப\s+நாளா)\s+(?:எதிர்பார்த்து|காத்து)\S*(?:\s+இருக்\S+)?", r"\b(?:cash|money|amount|paise|change)\s+(?:bhi\s+)?(?:is\s+)?(?:ready|taiyar|kept)\b(?:\s+(?:rakhe|rakha|rakhunga|rakhungi|rakhenge|hai|hain))*|(?:पैसे|कैश)\s+(?:भी\s+)?(?:तैयार|रेडी)|(?:பணமும்|பணம்|காசு)\s+" + gap(1) + r"(?:ரெடி|வச்சிட்ட|வெச்சிட்ட)", r"\bwork(?:ing)?\s+from\s+home\b", r"\b(?:meri|mera|hamari)?\s*chh?utti\s+hai\b(?:\s+meri)?(?:\s+(?:to|toh)\s+(?:aaram\s+se\s+)?le\s+(?:lunga|lungi|lenge))?|छुट्टी\s+है",
         r"வீட்(?:டுல|டில்|ல)\s+(?:ஆள்|யாராவது|எல்லாரும்)\s+(?:இருப்பா|இருக்கா)"),
     "rto": _reasons(
+        r"(?:தப்பா|தவறா|தெரியாம)\s+(?:ஆர்டர்|புக்)\s+(?:பண்ணிட்டேன்|பண்ணிட்டோம்|ஆயிடுச்சு|ஆகிடுச்சு)" + _STOPS, r"(?:வேற\s*(?:ஒன்னு|ஒண்ணு|இடத்துல|கடையில)?)\s+(?:வாங்கிட்டேன்|வாங்கிட்டோம்|வாங்கியாச்சு)" + _STOPS,
         # the customer's own regret
         r"\b(?:i\s+)?should(?:'ve|\s+have)\s+(?:known|noticed|seen|guessed|realised|realized)\b(?:\s+(?:it|that|this))?(?:\s+(?:from|in)\s+the\s+(?:photos?|pictures?|pics?))?", r"\b(?:photo\s+(?:me|mein|se|dekh\s*kar)\s+(?:hi\s+)?)?samajh\s+(?:jana|jaana|lena)\s+(?:chahiye\s+)?tha",
         r"(?:फोटो\s+(?:में|से|देखकर)\s+(?:ही\s+)?)?समझ\s+(?:जाना|लेना)\s+(?:चाहिए\s+)?था", r"(?:போட்டோ(?:லயே|ல|வுலயே)\s+)?(?:புரிஞ்சிருக்கணும்|தெரிஞ்சிருக்கணும்|கவனிச்சிருக்கணும்)",
@@ -98,6 +109,9 @@ SUPPORTS = {
         r"\b(?:gifted|gave)\s+me\s+(?:the\s+same|one|another)|\bpehle\s+se\s+" + gap(2) + r"(?:hai|hain|pad[ae])|पहले\s+से\s+" + gap(2) + r"(?:है|हैं|पड़)|ஏற்கனவே\s+" + gap(2) + r"(?:இருக்கு|வாங்கி)",
         r"घर\s+(?:में|पर)\s+(?:पहले\s+से\s+)?(?:एक|दो)\s+(?:और\s+)?(?:रखा|रखी|रखे|पड़ा|पड़ी|पड़े)?\s*(?:है|हैं)|\bghar\s+(?:me|mein|pe)\s+(?:ek|do)\s+(?:aur\s+)?(?:rakh[aie]|pad[aie])?\s*(?:hai|hain)\b"),
     "prepaid": _reasons(
+        r"\b(?:i\s+have\s+|there's\s+|there\s+is\s+)?no\s+cash(?:\s+(?:at\s+home|with\s+me|on\s+me|here|in\s+hand))?(?:\s+(?:right\s+now|now|today))?" + _STOPS,
+        r"\b(?:gpay|google\s+pay|phonepe|paytm|upi|online|card)\s+(?:works|is\s+(?:fine|ok|okay|easier|better|good))(?:\s+for\s+me)?" + _STOPS,
+        r"\b(?:abhi|turant|abhi\s+ke\s+abhi)\s+(?:pay|payment)\s+(?:kar\s*(?:ta|ti|te)|kar\s+(?:deta|deti|dete|raha|rahi|rahe))\s+(?:hu|hoon|hun|hain)" + _STOPS,
         # no way to get cash, said as a question
         r"\b(?:(?:main|mai|hum)\s+)?(?:to\s+|toh\s+)?(?:cash|note|paise)\s+kahan?\s+se\s+(?:la\w*|milega|milenge|aayega|aayenge)(?:\s+(?:hu|hoon))?", r"(?:कैश|नकद|नोट)\s+कहा(?:ँ|ं)\s+से\s+(?:लाऊँ|लाऊं|लाऊँगा|लाऊंगा|लाऊँगी|लाऊंगी|लाएँगे|लाएंगे|मिलेगा|आएगा)",
         r"\bwhere\s+(?:would|will|do|can)\s+i\s+(?:even\s+)?(?:get|find)\s+(?:the\s+)?cash(?:\s+(?:from|here|now))?", r"(?:கேஷ்|கேஷுக்கு)\s+(?:எங்க|எங்கே)\s+(?:போவேன்|போறது|இருந்து\s+வரும்)",
@@ -140,7 +154,7 @@ TAKES_BACK = _any(
 )
 
 
-_COURTESY = _any(r"\bi(?:'ve|\s+have)?\s+(?:already\s+)?thought\s+(?:about\s+it|it\s+over|it\s+through)\b", r"\b(?:maine\s+|humne\s+)?soch\s+(?:liya|li)(?:\s+(?:hai|hu))?\b", r"(?:मैंने\s+|हमने\s+)?सोच\s+(?:लिया|ली)(?:\s+है)?(?=[\s,.!।]|$)", r"(?:நல்லா\s+)?(?:யோசிச்சேன்|யோசிச்சிட்டேன்|யோசிச்சுட்டேன்|யோசிச்சாச்சு|யோசிச்சோம்)(?![\u0B80-\u0BFF])",
+_COURTESY = _any(r"\b(?:i'm|i\s+am|we're|we\s+are)\s+(?:very\s+|absolutely\s+|totally\s+|completely\s+|100\s*%?\s+)?(?:sure|certain|positive)" + _STOPS + r"|(?:^|(?<=[,.!;]))\s*positive" + _STOPS, r"\bthat(?:'ll|\s+will)\s+do" + _STOPS, r"\bi(?:'ve|\s+have)?\s+(?:already\s+)?thought\s+(?:about\s+it|it\s+over|it\s+through)\b", r"\b(?:maine\s+|humne\s+)?soch\s+(?:liya|li)(?:\s+(?:hai|hu))?\b", r"(?:मैंने\s+|हमने\s+)?सोच\s+(?:लिया|ली)(?:\s+है)?(?=[\s,.!।]|$)", r"(?:நல்லா\s+)?(?:யோசிச்சேன்|யோசிச்சிட்டேன்|யோசிச்சுட்டேன்|யோசிச்சாச்சு|யோசிச்சோம்)(?![\u0B80-\u0BFF])",
                  r"\b(?:many\s+)?(?:thanks|thank\s+you|thx)\s+(?:(?:so|very)\s+much\s+)?for\s+(?:checking|asking|confirming|(?:the|your|all\s+the|all\s+your)\s+(?:quick\s+|prompt\s+|kind\s+)?(?:help|reply|response|update|support|message|reminder))\b|\bappreciate\s+(?:it|that|the\s+(?:help|update))\b|\bmuch\s+appreciated\b",
                  r"(?:आपका|आपकी|बहुत(?:-|\s+)?(?:बहुत)?)\s+(?:बहुत\s+)?(?:धन्यवाद|शुक्रिया|आभार)|(?:मदद|बताने|पूछने)\s+के\s+लिए\s+(?:धन्यवाद|शुक्रिया)|\b(?:aapka|bahut|bohot)\s+(?:bahut\s+)?(?:shukriya|dhanyavaad|dhanyavad|thanks)\b|\bdhanyavad\b", r"(?:ரொம்ப\s+|மிக்க\s+|உதவிக்கு\s+)*(?:நன்றி|தேங்க்ஸ்|தேங்க்யூ)\S*",
                  r"\b(?:waise|btw|by\s+the\s+way)\s+(?:aapki\s+|apki\s+|your\s+)?service\s+(?:is\s+|bahut\s+|very\s+)*(?:achi|acchi|good|nice|badhiya)(?:\s+(?:lagi|hai))?", r"(?<!\S)(?:அதனால|உங்களுக்கு|इसलिए|isliye|yaar|यार)(?=\s|$)", r"\bthat\s+day\b|\banyways?\b|\bus\s+din\b", r"तकलीफ़?\s+(?:हुई|दी)(?:\s+(?:है|आपको))?|சிரமம்\s+(?:குடுத்த|கொடுத்த)\S*", r"\bfunny\s+coincidence\b|\bfinally\b", r"\b(?:sorry|apologies)(?:\s+(?:for|about)\s+(?:the|your|all)?\s*(?:trouble|inconvenience|bother|confusion))?(?:\s+(?:to|of)\s+(?:you|your\s+\w+(?:\s+(?:person|boy|guy|man))?))?|\bthanks?(?:\s+you)?(?:\s+(?:so|very)\s+much)?\b|\bthat's\s+what\s+i\s+want(?:ed)?\b",

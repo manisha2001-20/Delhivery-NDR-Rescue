@@ -48,11 +48,11 @@ Requirements audit of 22–23 Dec 2026, updated 23 Dec 2026 for the completion p
 | R35 | The right opener for each of the 5 NDR reasons | P | P | 2,000 per-event openers (reason phrase checked, 0 ambiguity between reasons in all 4 languages) | PASS |
 | R36 | Off-topic: steer back to the delivery | P (gold) | P | 18 gold redirect conversations, `test_off_topic_is_redirected` | PASS |
 | R37 | Every gold outcome reachable: reattempt, address_update, prepaid, rto, no_reply, close_politely, redirect, no_promise, opt_out | P | P R | 300/300 offline over HTTP; live sandbox run (below) | PASS |
-| R38 | Desk actions and writes need the desk token; lockout after wrong tokens | — (security) | S N | `test_anonymous_reads_over_budget_get_429_with_retry_after`, `test_each_client_has_its_own_budget_and_forged_forwarding_headers_do_not_help`, `test_health_probes_and_signed_webhooks_are_never_limited` `test_on_render_visitors_behind_the_same_proxies_do_not_share_a_budget`, `test_on_render_a_brute_force_attack_does_not_lock_out_the_desk` (per-client limits and client identity, `test_rate_limit.py`, 18 tests), `test_a_rejected_tms_key_leaves_no_tenant_behind`, `test_mutations_require_ops_token`, `test_wrong_ops_tokens_lock_the_client_out`, `test_lockout_is_per_client_behind_the_proxy`, production: 401 without a token | PASS |
+| R38 | Desk actions and writes need a staff account with the right role, or the shared desk token; lockout after wrong attempts | — (security) | S N | `test_anonymous_reads_over_budget_get_429_with_retry_after`, `test_each_client_has_its_own_budget_and_forged_forwarding_headers_do_not_help`, `test_health_probes_and_signed_webhooks_are_never_limited` `test_on_render_visitors_behind_the_same_proxies_do_not_share_a_budget`, `test_on_render_a_brute_force_attack_does_not_lock_out_the_desk` (per-client limits and client identity, `test_rate_limit.py`, 18 tests), `test_a_rejected_tms_key_leaves_no_tenant_behind`, `test_mutations_require_ops_token`, `test_wrong_ops_tokens_lock_the_client_out`, `test_lockout_is_per_client_behind_the_proxy`, `test_staff_access.py` (38 tests), production: 401 without a token ; `test_m5_m6.py` (owner of a conversation, audit log, system logs) | PASS |
 | R39 | A slow, failing sandbox: timeouts and outages handled, writes recovered | B K | F | `test_tms_outage_is_honest_and_recovers_with_same_key`, `test_failed_tms_write_is_recovered_by_the_background_job_exactly_once`, `test_scheduler_runs_each_job_and_survives_a_failing_one`, `test_sandbox_tms_error_is_reported_as_502` | PASS |
 | R40 | Prompt injection cannot trigger writes | — (security) | S | `test_injection_cannot_trigger_writes`, `test_injection_right_after_the_opener_writes_nothing`, `test_prompt_injection_is_just_text`, `test_llm_yes_cannot_confirm_a_write` | PASS |
 | R41 | Voice call follow-up (bonus): consent, quiet hours 20:00–09:00 IST, 2 attempts | bonus | P N B C | `test_a_replayed_earlier_twilio_status_never_moves_a_live_call_backwards`, `test_a_replayed_keypress_is_recorded_once_and_does_not_reclaim_the_case` (signed callbacks replayed), `test_simultaneous_call_requests_never_exceed_the_two_call_limit` (4 simultaneous requests, each with its own database session: 2 calls; PostgreSQL and SQLite), `test_no_calls_between_20_00_and_09_00_ist` (7 boundaries), `test_quiet_hours_consent_and_attempt_limits`, 13 Twilio tests, `test_two_call_limit_holds_across_failures_and_successes`, `test_twilio_status_callbacks_are_idempotent_and_never_go_backwards`, `test_health_reports_voice_live_only_when_calls_can_really_be_placed`, browser workflow (third call refused) | PASS (mock / simulated). A real call is **BLOCKED** (no Twilio account) |
-| R42 | Brand settings: tone, languages, allowed actions (good-to-have) | — | P N | `test_brand_settings_validation`, `test_brand_disallowed_action_is_never_executed`, `test_brand_update_changes_only_that_brand_and_can_be_reverted_exactly`, `test_invalid_brand_updates_change_nothing` (8 cases, incl. a NUL character that PostgreSQL would refuse) | PASS |
+| R42 | Brand settings: tone, languages, allowed actions (good-to-have) | — | P N | `test_brand_settings_validation`, `test_brand_disallowed_action_is_never_executed`, `test_brand_update_changes_only_that_brand_and_can_be_reverted_exactly`, `test_invalid_brand_updates_change_nothing` (8 cases, incl. a NUL character that PostgreSQL would refuse), `test_brand_config.py` (94: two differently set brands side by side, tone, reply language, sign-off, defaults, broken values; every combination of allowed actions in four languages; the desk and the recovery job are bound too) | PASS (until 25 Dec 2026 tone, languages and sign-off were stored and shown but not used by the agent) |
 | R43 | Pilot measurement: delivery success percentage (final brief) | B | P | `delivery_success_rate`: delivered ÷ shipments with a final status; NOT YET MEASURABLE until the TMS reports a delivery, even when RTOs exist (`test_rto_rate_needs_final_statuses_and_then_counts_them`, `test_without_data_every_metric_is_not_yet_measurable`) | PASS |
 | R44 | The evaluation API cannot speak for a desk conversation (security, found in the final pass) | — (security) | S | `test_an_evaluator_conversation_cannot_be_driven_with_the_id_the_console_shows` (the listed bare id, a wrong or truncated secret: 404, no rows, no TMS write; fails if the secret check is removed), `test_the_secret_half_of_an_evaluation_id_never_reaches_the_logs`, `test_eval_api_cannot_speak_for_a_desk_conversation` (live, simulator, WhatsApp: 404 on messages, 409 on start, no rows and no TMS write) | PASS |
 | R45 | No TMS write without an explicit yes to exactly the proposed action (safety) | — (from B: customer decides) | P N S | `test_hostile_consent.py` (950: 600 near-yes messages by separate authors, a third of them driven through the agent), `test_clauses.py` (83: over 2,000 yeses with an ending that takes them back), `test_consent.py` (249: 406 near-yes combinations, borderline messages against each kind of pending write), `test_yes_to_another_action_is_not_consent`, `test_not_consent_to_anything`, `test_confirming_with_another_action_writes_nothing` | PASS |
@@ -107,3 +107,69 @@ Per-scenario results (both the offline HTTP run and the live run, with state, ou
 | Real phone call | BLOCKED | Twilio account; Indian mobiles may need a paid upgrade |
 | The 4 write workflows on production | BLOCKED | Owner approval (they change production records); verified over HTTP on an isolated database (`test_write_workflows.py`, 26 tests, including the production plan step by step); plan with exact row changes in [PRODUCTION_PLAN.md](PRODUCTION_PLAN.md) and in the browser on an isolated stack |
 | Real-world pilot targets (contact within 30 min, re-attempt success > 70 %, RTO < 24 %, median < 2 h, conversion, response rate) | NOT YET MEASURABLE | Live traffic: `AUTO_CONTACT_NEW_NDRS=true` with real customers, and a TMS that reports deliveries. The measurement is implemented and tested (`test_business_metrics.py`) |
+
+## Dataset and dashboard check (24 Dec 2026)
+
+Each row names the tests that prove it, with their results in the final run (read from the result files, not from the source). "SQLite / PostgreSQL" counts passed / failed / skipped.
+
+| Points | Requirement | Backend tests | SQLite / PostgreSQL | Console tests (Vitest) | Browser steps |
+|---|---|---|---|---|---|
+| 1, 2, 16 | Original file found; rows, columns, unique ids, duplicates, empty values | `test_the_original_dataset_is_whole`, `test_dataset_shape` | 3/0/0 · 3/0/0 | – | – |
+| 3, 19 | All 2,000 events reach the database, once each, field by field | `test_sync_reads_every_page_and_stores_every_event_once`, `test_event_is_ingested_and_contacted_in_language`, `test_ndrs_closed_before_the_first_sync_are_imported_with_their_status`, `test_many_closed_ndrs_arrive_over_several_syncs` | 2,003/0/0 · 2,003/0/0 | – | – |
+| 4, 10 | No wrong limit: pages, search, filters and totals | `test_pages_cover_every_record_exactly_once`, `test_every_ndr_figure_follows_the_filters`, `test_the_date_range_applies_to_ndrs_and_to_the_conversation_list` | 3/0/0 · 3/0/0 | a filter goes to the URL and the request, and resets the page; pages through more conversations than fit, and a new filter starts at page 1 (all passed) | shipments: next page; shipments: filter by reason + search (all OK) |
+| 5, 6, 8, 17 | Evaluation kept apart from customers | `test_evaluation_conversations_never_count_as_customers`, `test_the_scenario_list_is_the_gold_file` | 2/0/0 · 2/0/0 | starts with the customers; tests are one click away and never mixed in; lists the gold cases apart from conversations, with search, filters and pages (all passed) | conversations: tests are kept apart from customers (all OK) |
+| 7, 12 | Shipments, NDR events, conversations and scenarios counted separately | `test_the_summary_counts_the_database_and_keeps_the_scenarios_out_of_it` | 1/0/0 · 1/0/0 | tells NDR events, shipments, conversations and scenarios apart (all passed) | counts on the page equal the API: events, shipments, conversations, scenarios (all OK) |
+| 9 | KPIs come from the database | `test_dashboard_figures_match_an_independent_count`, `test_dashboard_metrics` | 2/0/0 · 2/0/0 | KPIs come straight from the metrics, with rates explained (all passed) | – |
+| 11 | Source of each record shown | `test_each_record_has_the_right_source`, `test_a_real_tms_gives_live_records`, `test_a_dataset_record_stays_one_after_an_evaluation` | 3/0/0 · 3/0/0 | shows and filters the record source, and exports the same view (all passed) | shipments: record source column and filter (all OK) |
+| 13 | No duplicates | `test_second_sync_creates_nothing_and_sends_nothing`, `test_the_same_job_twice_adds_nothing` | 2/0/0 · 2/0/0 | – | – |
+| 14 | Nothing invented; demo records apart | `test_the_whole_demo_set_plays_as_labelled_and_only_once`, `test_no_job_and_no_button_touches_a_demo_record`, `test_uncontacted_ndrs_are_live_but_belong_to_no_channel` | 3/0/0 · 3/0/0 | test figures are marked as such and show no customer times or savings (all passed) | – |
+| 15 | No personal data leaves the console | `test_the_shipment_export_follows_the_filters_and_holds_no_personal_data` | 1/0/0 · 1/0/0 | – | – |
+
+Points 18 to 20: the original file is complete, so nothing was generated or replaced; `scripts/check_dataset.py` compared an isolated console with the file (2,000 of 2,000 events, same content) and the live console (1,998 of 2,000), with GET requests only.
+
+## Shipments and the workflow (24 Dec 2026)
+
+Tests are in `test_shipment_workflow.py` unless named otherwise. All passed on SQLite and on PostgreSQL.
+
+| Requirement | Backend tests | Console tests and browser steps |
+|---|---|---|
+| Shipment, NDR and conversation linked by AWB, once each | `test_every_shipment_is_linked_to_its_own_ndr`, `test_a_broken_link_would_be_reported` | a wrong link between records is shown, not hidden |
+| Workflow status and counts | `test_the_status_follows_the_conversation` | counts every workflow status over all records, each count a link to its records |
+| No conversation is invented | `test_a_shipment_without_a_conversation_says_so` | shipment without a conversation: next step prepared, nothing sent |
+| Eligible NDRs and the next action | `test_the_agent_prepares_the_next_step_and_sends_nothing`, `test_the_queue_puts_the_last_chances_first` | lists the eligible NDRs in order of urgency, with pages and what is not allowed |
+| STOP | `test_stop_blocks_every_shipment_of_that_customer`, `test_the_opt_out_shown_is_the_opt_out_enforced` | an opted-out customer cannot be contacted, even with the token |
+| Closed and replaced NDRs | `test_a_closed_ndr_is_never_contacted`, `test_an_older_ndr_of_the_same_shipment_is_not_contacted` | a blocked NDR cannot be contacted, and says why |
+| One conversation per NDR | `test_ten_starts_at_once_make_one_conversation` | – |
+| Filters and pages cover all records | `test_the_status_follows_the_conversation` (every filter, all pages) | shipments: every workflow count equals the records behind it, on all pages |
+| WhatsApp and voice off | `test_whatsapp_and_voice_are_off_without_credentials_and_permission` | shows the prepared next step, and that nothing was sent |
+| Tests and demo records apart | `test_evaluation_and_demo_records_stay_apart`, `test_an_evaluators_own_account_is_not_the_desks_work` | conversations: tests are kept apart from customers |
+
+## NDR event to TMS write-back (24 Dec 2026)
+
+Backend tests are in `test_customer_chat.py`, console tests in `chat.test.tsx`. All passed on SQLite and on PostgreSQL. "Sandbox" means the same case was also run against the real TMS sandbox on an isolated database.
+
+| Requirement | Backend tests | Console tests, browser steps, sandbox |
+|---|---|---|
+| Customer chat on a selected AWB, labelled as a simulation | `test_the_chat_is_one_simulation_per_ndr_and_nothing_operational`, `test_who_and_what_cannot_be_simulated` | says that it is a simulation and offers every eligible NDR; opens the simulation, never the real conversation |
+| Slot, address, online payment, not ordered and return, in English, Hinglish, Hindi and Tamil | `test_from_the_ndr_to_the_confirmed_write_in_every_language` (20 cases) | one complete workflow per language in the browser, against the sandbox (not all 20 cases) |
+| STOP | `test_stop_ends_it_in_every_language` | after STOP there is nothing left to send; browser; sandbox |
+| Unclear answers, escalation | `test_an_unclear_answer_is_asked_again_and_then_goes_to_the_desk` | browser; sandbox |
+| Nothing is written without a yes | `test_a_refused_proposal_is_not_written`, `test_away_on_the_proposed_day_is_no_yes` | shows a proposal as a proposal: nothing is written yet |
+| The TMS answer is verified | `test_a_200_that_does_not_show_the_change_is_not_a_success`, `test_confirmation_needs_the_very_change_that_was_asked_for` | shows the real result of a write |
+| Failure, retry, no double booking | `test_an_outage_is_admitted_and_the_same_write_goes_through_later`, `test_one_server_error_is_retried_without_a_second_booking`, `test_recovery_leaves_a_write_alone_that_is_still_on_its_way` | sandbox, behind a local relay that was switched off for the outage |
+| Desk takeover | `test_the_desk_can_take_a_simulated_chat_over` | – |
+| Dashboard figures | `test_the_chat_is_one_simulation_per_ndr_and_nothing_operational` | overview: workflow figures equal the API, one column per kind of conversation |
+| Privacy | `test_public_lists_mask_what_the_customer_wrote` | – |
+
+## Demo coverage of the NDR shipments (24 Dec 2026)
+
+Backend tests are in `test_demo_coverage.py`, console tests under "Demo coverage" in `shipments.test.tsx`.
+
+| Requirement | Backend tests | Console tests, browser steps |
+|---|---|---|
+| One conversation per eligible NDR, on its own AWB and NDR event, through the real agent | `test_every_eligible_ndr_gets_one_linked_conversation` | overview: demo coverage equals the API |
+| No duplicate conversation or write, resume after a stop | `test_a_second_run_adds_nothing`, `test_a_run_that_was_stopped_goes_on_where_it_stopped` | – |
+| Closed, opted-out and operational NDRs are left alone and stay visible | `test_who_may_not_be_contacted_gets_no_conversation` | names the reasons on the card |
+| Only confirmed writes count | `test_an_outage_is_not_a_success_and_is_made_good_later` | – |
+| Sandbox only, WhatsApp and voice off | `test_it_refuses_an_environment_that_could_reach_somebody` | says that nobody was messaged |
+| Date filter, pages, CSV | `test_the_date_filter_counts_days_in_india`, `test_the_export_and_the_pages_hold_every_record_once` | sends the date range to the list and the export; browser: list, last page and CSV alike |

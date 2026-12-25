@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from statistics import median
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.agents import agent as A
@@ -15,6 +15,7 @@ from app.agents.templates import LANGS
 from app.models.entities import (Action, Brand, Conversation, LlmUsage, Message, NdrEvent, Shipment, VoiceCall,
                                  as_utc, utcnow)
 from app.services.conversations import ACTIVE_STATES, RESCUE_OUTCOMES
+from app.services.origins import SCOPES, conversation_scope
 
 RTO_COST_INR = (150, 200)
 
@@ -26,15 +27,18 @@ class Filters:
     language: str | None = None
     channel: str | None = None
     days: int | None = None  # conversations started in the last N days
+    scope: str | None = None  # operational | simulation | evaluation | demo; none: everything except demo records
 
     def key(self) -> tuple:
-        return (self.source, self.brand, self.language, self.channel, self.days)
+        return (self.source, self.brand, self.language, self.channel, self.days, self.scope)
 
 
 def _conversations(db: Session, f: Filters | str | None) -> list[Conversation]:
     if not isinstance(f, Filters):
         f = Filters(source=f)
     q = select(Conversation)
+    if f.scope or not f.source:
+        q = q.where(conversation_scope(f.scope))
     if f.source:
         q = q.where(Conversation.source == f.source)
     if f.language:
@@ -49,6 +53,40 @@ def _conversations(db: Session, f: Filters | str | None) -> list[Conversation]:
     return list(db.scalars(q).all())
 
 
+def ndrs_in_view(db: Session, f: Filters) -> list[tuple[str, bool]]:
+    """(reason, contacted?) of every NDR the filters leave, read like the shipment list: the newest conversation
+    decides language and source, an NDR without one has the language of its feed record. "Live" includes the synced
+    NDRs nobody has contacted yet; a channel only fits contacted ones; the date range means failed or contacted then."""
+    newest = (select(Conversation.ndr_event_id, func.max(Conversation.created_at).label("mx"))
+              .where(Conversation.ndr_event_id.is_not(None)).group_by(Conversation.ndr_event_id).subquery())
+    q = (select(NdrEvent.id, NdrEvent.reason_code, Conversation.id)
+         .join(Shipment, Shipment.id == NdrEvent.shipment_id)
+         .outerjoin(newest, newest.c.ndr_event_id == NdrEvent.id)
+         .outerjoin(Conversation, and_(Conversation.ndr_event_id == NdrEvent.id, Conversation.created_at == newest.c.mx)))
+    if f.brand:
+        q = q.join(Brand, Brand.id == Shipment.brand_id).where(Brand.name == f.brand)
+    if f.language:
+        q = q.where(func.coalesce(Conversation.language, NdrEvent.preferred_language, "unknown") == f.language)
+    if f.channel:
+        q = q.where(Conversation.channel == f.channel)
+    src = func.coalesce(Conversation.source, NdrEvent.source)
+    if f.scope == "operational":  # what the desk works on: the synced NDRs, contacted or not
+        q = q.where(or_(Conversation.source.in_(SCOPES["operational"]),
+                        and_(Conversation.id.is_(None), NdrEvent.source.not_in(["eval", "demo"]))))
+    elif f.scope:
+        q = q.where(src.in_(SCOPES[f.scope]))
+    elif not f.source:
+        q = q.where(NdrEvent.source != "demo")
+    if f.source == "live":
+        q = q.where(or_(Conversation.source == "live", and_(Conversation.id.is_(None), NdrEvent.source.in_(["poll", "webhook"]))))
+    elif f.source:
+        q = q.where(src == f.source)
+    if f.days:
+        since = utcnow() - timedelta(days=f.days)
+        q = q.where(or_(NdrEvent.attempted_at >= since, Conversation.created_at >= since))
+    return list({i: (reason, cid is not None) for i, reason, cid in db.execute(q).all()}.values())
+
+
 def status_group(c: Conversation) -> str:
     """pending (AI is waiting or working) | escalated (with the desk) | resolved (finished)."""
     if c.state == A.HUMAN_HANDOFF or c.mode == "human":
@@ -59,14 +97,17 @@ def status_group(c: Conversation) -> str:
 
 
 def _minutes(c: Conversation) -> float | None:
+    if c.source == "demo":
+        return None
     if c.resolved_at and c.outcome in RESCUE_OUTCOMES | {"rto"}:
         return (as_utc(c.resolved_at) - as_utc(c.created_at)).total_seconds() / 60
     return None
 
 
 def overview(db: Session, source: Filters | str | None = None) -> dict:
-    convs = _conversations(db, source)
-    total_ndr = db.scalar(select(func.count(NdrEvent.id)))
+    f = source if isinstance(source, Filters) else Filters(source=source)
+    convs = _conversations(db, f)
+    ndrs = ndrs_in_view(db, f)
     contacted = [c for c in convs if c.last_agent_at is not None]
     rescued = [c for c in convs if c.outcome in RESCUE_OUTCOMES]
     rto = [c for c in convs if c.outcome == "rto"]
@@ -83,7 +124,10 @@ def overview(db: Session, source: Filters | str | None = None) -> dict:
                                                               Message.conversation_id.in_(ids))) or 0 if ids else 0
     cost_inr = llm_cost_usd * s.usd_to_inr + outbound * s.channel_cost_inr_per_message
     return {
-        "total_ndr": total_ndr,
+        "total_ndr": len(ndrs),
+        "not_contacted": sum(1 for _, contacted in ndrs if not contacted),
+        "auto_contact": s.auto_contact_new_ndrs,
+        "conversation_sources": dict(Counter(c.source for c in convs)),
         "conversations": len(convs),
         "contacted": len(contacted),
         "resolved": len(resolved),
@@ -106,10 +150,11 @@ def overview(db: Session, source: Filters | str | None = None) -> dict:
 
 
 def breakdowns(db: Session, source: Filters | str | None = None) -> dict:
-    convs = _conversations(db, source)
+    f = source if isinstance(source, Filters) else Filters(source=source)
+    convs = _conversations(db, f)
     ndr_ids = {c.ndr_event_id for c in convs}
     ndrs = {n.id: n for n in db.scalars(select(NdrEvent).where(NdrEvent.id.in_(ndr_ids))).all()} if ndr_ids else {}
-    all_reasons = Counter(r for (r,) in db.execute(select(NdrEvent.reason_code)).all())
+    all_reasons = Counter(reason for reason, _ in ndrs_in_view(db, f))
     by_lang: dict[str, Counter] = defaultdict(Counter)
     by_reason: dict[str, Counter] = defaultdict(Counter)
     by_brand: dict[str, Counter] = defaultdict(Counter)
@@ -138,7 +183,8 @@ def breakdowns(db: Session, source: Filters | str | None = None) -> dict:
             daily[day]["escalated"] += 1
     outcomes = Counter(c.outcome or "open" for c in convs)
     states = Counter(c.state for c in convs)
-    actions = Counter(f"{a.type}:{a.status}" for a in db.scalars(select(Action)).all())
+    actions = Counter(f"{a.type}:{a.status}" for a in db.scalars(
+        select(Action).where(Action.conversation_id.in_([c.id for c in convs]))).all()) if convs else Counter()
     mins_by_lang: dict[str, list[float]] = defaultdict(list)
     mins_by_brand: dict[str, list[float]] = defaultdict(list)
     for c in convs:

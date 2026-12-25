@@ -396,3 +396,64 @@ def test_injection_right_after_the_opener_writes_nothing(fake, text):
     assert c.total_writes() == 0
     said = " ".join(r if isinstance(r, str) else str(r) for r in replies).lower()
     assert "refund has" not in said and "refund mil" not in said
+
+
+# ------------------------------------------------------------------ STOP reaches the customer's other open conversations
+def two_open_conversations(fake):
+    """One customer (one phone number) with two failed deliveries, both conversations already open."""
+    a = Chat(fake, "CUSTOMER_NOT_REACHABLE", "en")
+    second = dict(a.ndr, ndr_id="NDRSECOND1", awb="DLVSECOND1", customer=dict(a.ndr["customer"]))
+    fake.add_ndr(second)
+    b = Chat.__new__(Chat)
+    b.fake, b.ndr, b.db, b.tenant = fake, second, a.db, a.tenant
+    b.opener = b._run(b._start())
+    assert a.opener and b.opener and b.conv.id != a.conv.id
+    return a, b
+
+
+def test_stop_in_one_conversation_silences_the_other_open_one(fake):
+    a, b = two_open_conversations(fake)
+    a.say("STOP")
+    assert b.say() == [], "a reminder after STOP"
+    assert b.conv.state == "OPTED_OUT" and b.db.scalar(select(TimelineEvent).where(TimelineEvent.conversation_id == b.conv.id, TimelineEvent.kind == "SUPPRESSED"))
+    assert b.say("deliver tomorrow morning") == [] and b.total_writes() == 0
+
+
+def test_a_message_in_the_other_conversation_gets_no_answer_after_stop(fake):
+    a, b = two_open_conversations(fake)
+    a.say("STOP")
+    assert b.say("hello?") == [] and b.say("deliver tomorrow morning") == []
+    assert b.conv.state == "OPTED_OUT" and b.total_writes() == 0
+
+
+def test_without_a_stop_the_other_conversation_goes_on(fake):
+    """The control of the test above."""
+    _a, b = two_open_conversations(fake)
+    assert len(b.say()) == 1 and b.conv.state != "OPTED_OUT"
+
+
+def test_the_desk_cannot_write_to_or_call_the_customer_through_another_conversation(fake):
+    from datetime import datetime, timezone
+    from app.models.entities import Shipment
+    from app.services.voice import consent_block
+    noon = datetime(2026, 12, 23, 7, 0, tzinfo=timezone.utc)
+    a, b = two_open_conversations(fake)
+    ship = b.db.get(Shipment, b.conv.shipment_id)
+    convs.takeover(b.db, b.conv)
+    assert consent_block(b.db, b.conv, ship, noon, True) is None
+    a.say("STOP")
+    with pytest.raises(convs.PolicyViolation):
+        convs.operator_message(b.db, b.conv, "Hello, this is the desk")
+    assert consent_block(b.db, b.conv, ship, noon, True) == "customer opted out"
+    assert consent_block(b.db, None, ship, noon, True) == "customer opted out"
+
+
+def test_a_change_still_unconfirmed_is_not_sent_again_after_stop_elsewhere(fake):
+    from app.models.entities import Shipment
+    a, b = two_open_conversations(fake)
+    ship = b.db.get(Shipment, b.conv.shipment_id)
+    row = Action(tenant_id=b.tenant.id, shipment_id=ship.id, conversation_id=b.conv.id, type="reattempt", payload={},
+                 idempotency_key="stop-elsewhere", status="pending", actor="human")
+    assert convs.withdrawn(b.db, row, b.conv, ship) is None
+    a.say("STOP")
+    assert convs.withdrawn(b.db, row, b.conv, ship) == "the customer opted out"

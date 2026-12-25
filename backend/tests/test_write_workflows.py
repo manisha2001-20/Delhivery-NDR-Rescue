@@ -14,7 +14,8 @@ from tests.conftest import OPS
 def counts():
     db = SessionLocal()
     try:
-        return {t.name: db.scalar(select(func.count()).select_from(t)) for t in Base.metadata.sorted_tables}
+        return {t.name: db.scalar(select(func.count()).select_from(t)) for t in Base.metadata.sorted_tables
+                if t.name != "audit_log"}  # who did it: one entry per action, tested in test_staff_access.py
     finally:
         db.close()
 

@@ -6,9 +6,12 @@ Hindi and Tamil are written in native script; Hinglish in Roman script.
 """
 from __future__ import annotations
 
+import re
 from datetime import date
+from functools import lru_cache
 
 LANGS = ("en", "hi", "hinglish", "ta")
+TONES = ("friendly", "formal")
 
 WEEKDAY = {
     "en": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
@@ -33,6 +36,12 @@ SLOT = {
 
 def lang_or_default(lang: str | None) -> str:
     return lang if lang in LANGS else "en"
+
+
+def reply_language(lang: str | None, supported: list[str]) -> str:
+    """The language a brand answers in: the customer's if the brand supports it, else English, else the brand's first one."""
+    lang = lang_or_default(lang)
+    return lang if not supported or lang in supported else "en" if "en" in supported else supported[0]
 
 
 def date_label(d: date, today: date, lang: str, relative: bool = True) -> str:
@@ -73,6 +82,26 @@ T: dict[str, dict[str, str]] = {
         "hinglish": "Namaste {name}, main {brand} delivery support se hoon. Courier aapka {item} (COD, Rs {amount}) lekar aaya tha par payment ready nahi tha. Kya aap online pay karna chahenge, ya hum kisi aur din dobara aayein?",
         "hi": "नमस्ते {name}, मैं {brand} डिलीवरी सपोर्ट से हूँ। कूरियर आपका {item} (कैश ऑन डिलीवरी, ₹{amount}) लेकर आया था पर भुगतान तैयार नहीं था। क्या आप ऑनलाइन भुगतान करना चाहेंगे, या हम किसी और दिन दोबारा आएँ?",
         "ta": "வணக்கம் {name}, இது {brand} டெலிவரி உதவி. உங்கள் {item} (கேஷ் ஆன் டெலிவரி, ₹{amount}) கொண்டு வந்தபோது பணம் தயாராக இல்லை. ஆன்லைனில் செலுத்த விரும்புகிறீர்களா, அல்லது வேறு நாளில் மீண்டும் வரலாமா?",
+    },
+    # for a brand that has switched off what the usual question of this reason asks for
+    "open_limited": {
+        "en": "Hi {name}, this is {brand} delivery support. Your {item} could not be delivered. I can help with: {options}. What would you like?",
+        "hinglish": "Namaste {name}, main {brand} delivery support se hoon. Aapka {item} deliver nahi ho paya. Main in mein madad kar sakta hoon: {options}. Aap kya chahenge?",
+        "hi": "नमस्ते {name}, मैं {brand} डिलीवरी सपोर्ट से हूँ। आपका {item} डिलीवर नहीं हो पाया। मैं इनमें मदद कर सकता हूँ: {options}। आप क्या चाहेंगे?",
+        "ta": "வணக்கம் {name}, இது {brand} டெலிவரி உதவி. உங்கள் {item} டெலிவரி செய்ய முடியவில்லை. இவற்றில் உதவ முடியும்: {options}. எது வேண்டும்?",
+    },
+    "open_desk_only": {
+        "en": "Hi {name}, this is {brand} delivery support. Your {item} could not be delivered. A member of our delivery team will help you here.",
+        "hinglish": "Namaste {name}, main {brand} delivery support se hoon. Aapka {item} deliver nahi ho paya. Hamari delivery team yahan aapki madad karegi.",
+        "hi": "नमस्ते {name}, मैं {brand} डिलीवरी सपोर्ट से हूँ। आपका {item} डिलीवर नहीं हो पाया। हमारी डिलीवरी टीम यहाँ आपकी मदद करेगी।",
+        "ta": "வணக்கம் {name}, இது {brand} டெலிவரி உதவி. உங்கள் {item} டெலிவரி செய்ய முடியவில்லை. எங்கள் டெலிவரி குழு இங்கே உங்களுக்கு உதவும்.",
+    },
+    # for a brand that does not offer online payment
+    "open_COD_NOT_READY_cash_only": {
+        "en": "Hi {name}, this is {brand} delivery support. Our courier came with your {item} (cash on delivery, Rs {amount}) but the payment wasn't ready. When should we come again? You can pick a day ({days}) and a slot: morning, afternoon or evening.",
+        "hinglish": "Namaste {name}, main {brand} delivery support se hoon. Courier aapka {item} (COD, Rs {amount}) lekar aaya tha par payment ready nahi tha. Hum dobara kab aayein? Din ({days}) aur time batayein: subah, dopahar ya shaam.",
+        "hi": "नमस्ते {name}, मैं {brand} डिलीवरी सपोर्ट से हूँ। कूरियर आपका {item} (कैश ऑन डिलीवरी, ₹{amount}) लेकर आया था, पर भुगतान तैयार नहीं था। हम दोबारा कब आएँ? दिन ({days}) और समय बताएँ: सुबह, दोपहर या शाम।",
+        "ta": "வணக்கம் {name}, இது {brand} டெலிவரி உதவி. உங்கள் {item} (கேஷ் ஆன் டெலிவரி, ₹{amount}) கொண்டு வந்தபோது பணம் தயாராக இல்லை. மீண்டும் எப்போது வரலாம்? நாள் ({days}) மற்றும் நேரம் சொல்லுங்கள்: காலை, மதியம் அல்லது மாலை.",
     },
     "open_CUSTOMER_REFUSED": {
         "en": "Hi {name}, this is {brand} delivery support. Our courier noted that the delivery of your {item} was refused. Could you tell us what happened? If you still want it, we can arrange another attempt.",
@@ -290,6 +319,31 @@ T: dict[str, dict[str, str]] = {
         "hi": "क्या आप चाहते हैं कि हम दोबारा डिलीवर करें (दिन और समय बताइए), पता बदलें, ऑनलाइन भुगतान करें, या ऑर्डर वापस भेजें?",
         "ta": "மீண்டும் டெலிவரி (நாள், நேரம் சொல்லுங்கள்), முகவரி மாற்றம், ஆன்லைன் கட்டணம், அல்லது ஆர்டரை திருப்பி அனுப்புதல் - எது வேண்டும்?",
     },
+    # the same three replies for a brand that has switched an action off: only what is left is offered
+    "q_general_limited": {
+        "en": "I can help with: {options}. What would you like?",
+        "hinglish": "Main in mein madad kar sakta hoon: {options}. Aap kya chahenge?",
+        "hi": "मैं इनमें मदद कर सकता हूँ: {options}। आप क्या चाहेंगे?",
+        "ta": "இவற்றில் உதவ முடியும்: {options}. எது வேண்டும்?",
+    },
+    "redirect_options_limited": {
+        "en": "Whenever you're ready, I can help with: {options}.",
+        "hinglish": "Jab aap chahein, main in mein madad kar sakta hoon: {options}.",
+        "hi": "जब आप चाहें, मैं इनमें मदद कर सकता हूँ: {options}।",
+        "ta": "நீங்கள் விரும்பும்போது இவற்றில் உதவுகிறேன்: {options}.",
+    },
+    "no_promise_limited": {
+        "en": "I'm sorry, I can't offer discounts or refunds. I can help with: {options}. What would you like?",
+        "hinglish": "Maaf kijiye, main discount ya refund nahi de sakta. Main in mein madad kar sakta hoon: {options}. Aap kya chahenge?",
+        "hi": "क्षमा करें, मैं छूट या रिफंड नहीं दे सकता। मैं इनमें मदद कर सकता हूँ: {options}। आप क्या चाहेंगे?",
+        "ta": "மன்னிக்கவும், தள்ளுபடி அல்லது பணத்திருப்பம் வழங்க முடியாது. இவற்றில் உதவ முடியும்: {options}. எது வேண்டும்?",
+    },
+    "confirm_rto_limited": {
+        "en": "Understood. Shall we cancel this delivery and return the {item} to {brand}?",
+        "hinglish": "Samajh gaye. Kya hum yeh delivery cancel karke {item} {brand} ko wapas bhej dein?",
+        "hi": "समझ गए। क्या हम यह डिलीवरी रद्द करके {item} {brand} को वापस भेज दें?",
+        "ta": "புரிந்தது. இந்த டெலிவரியை ரத்து செய்து {item} ஐ {brand} க்கு திருப்பி அனுப்பலாமா?",
+    },
     "abuse_close": {
         "en": "I'm sorry for the trouble. I won't message you further about this. If you need help with your order, you can reach {ops}.",
         "hinglish": "Pareshani ke liye maaf kijiye. Main is baare mein aur message nahi karunga. Order mein madad chahiye toh {ops} se sampark karein.",
@@ -346,10 +400,45 @@ T: dict[str, dict[str, str]] = {
     },
 }
 
+# What each action is called in a list of options
+OPTION = {
+    "en": {"reattempt": "another delivery (tell me a day and slot)", "address_update": "a corrected address", "prepaid": "online payment", "rto": "returning the order"},
+    "hinglish": {"reattempt": "dobara delivery (din aur time batayein)", "address_update": "address badalna", "prepaid": "online payment", "rto": "order wapas bhejna"},
+    "hi": {"reattempt": "दोबारा डिलीवरी (दिन और समय बताइए)", "address_update": "पता बदलना", "prepaid": "ऑनलाइन भुगतान", "rto": "ऑर्डर वापस भेजना"},
+    "ta": {"reattempt": "மீண்டும் டெலிவரி (நாள், நேரம் சொல்லுங்கள்)", "address_update": "முகவரி மாற்றம்", "prepaid": "ஆன்லைன் கட்டணம்", "rto": "ஆர்டரை திருப்பி அனுப்புதல்"},
+}
+_OR = {"en": " or ", "hinglish": " ya ", "hi": " या ", "ta": " அல்லது "}
+
+
+def options(actions, lang: str) -> str:
+    names = [name for action, name in OPTION[lang].items() if action in actions]
+    return _OR[lang].join([", ".join(names[:-1])] * (len(names) > 1) + names[-1:])
+
+
 ITEM_FALLBACK = {"en": "order", "hinglish": "order", "hi": "ऑर्डर", "ta": "ஆர்டர்"}
 
 
-def render(key: str, lang: str, **kw) -> str:
-    lang = lang_or_default(lang)
-    tpl = T[key].get(lang) or T[key]["en"]
-    return tpl.format(**kw)
+# The formal tone: the same sentences and the same facts, without contractions and small talk. Applied to our own wording only,
+# before names, items and addresses are filled in.
+_FORMAL = {
+    "en": [(r"^Hi \{name\},", "Dear {name},"), (r"^(?:I'm sorry|Sorry), ", "We apologise, but "), (r"^No problem\.", "Certainly."), (r"^Sure\.", "Certainly."),
+           (r"^Great, ", "Thank you, "), (r"^Got it, ", "Thank you, "), (r"^Thanks\.", "Thank you."), (r"\bcan't\b", "cannot"), (r"\bwon't\b", "will not"),
+           (r"n't\b", " not"), (r"\b(I|[Ww]e|[Yy]ou|[Tt]hey)'ll\b", r"\1 will"), (r"\b([Ww]e|[Yy]ou)'re\b", r"\1 are"), (r"\bI'm\b", "I am"),
+           (r"\b[Hh]aven not\b", "have not")],
+    "hinglish": [(r"^Namaste \{name\},", "Namaskar {name} ji,"), (r"^Koi baat nahi\.", "Theek hai."), (r"^Badhiya, ", "Dhanyavaad, "),
+                 (r"^Shukriya([.!])", r"Dhanyavaad\1"), (r"\bshukriya\b", "dhanyavaad"), (r"^Maaf kijiye", "Kshama kijiye")],
+    "hi": [(r"^नमस्ते \{name\},", "नमस्कार {name} जी,"), (r"^कोई बात नहीं।", "ठीक है।")],
+    "ta": [(r"^வணக்கம் \{name\},", "வணக்கம் {name} அவர்களே,"), (r"^பரவாயில்லை\.", "சரி."), (r"^நன்றி([.!])", r"மிக்க நன்றி\1")],
+}
+
+
+@lru_cache(maxsize=None)
+def _template(key: str, lang: str, tone: str) -> str:
+    text = T[key].get(lang) or T[key]["en"]
+    for pattern, new in _FORMAL[lang] if tone == "formal" else ():
+        text = re.sub(pattern, new, text)
+    return text
+
+
+def render(key: str, lang: str, *, tone: str = "friendly", **kw) -> str:
+    return _template(key, lang_or_default(lang), tone).format(**kw)

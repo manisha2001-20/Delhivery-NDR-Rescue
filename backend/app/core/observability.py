@@ -23,7 +23,7 @@ class JsonFormatter(logging.Formatter):
             if hasattr(record, k):
                 out[k] = getattr(record, k)
         if record.exc_info:
-            out["exc"] = self.formatException(record.exc_info).splitlines()[-1][:300]
+            out["exc"] = (record.exc_text or self.formatException(record.exc_info)).splitlines()[-1][:300]
         return json.dumps(out, ensure_ascii=False)
 
 
@@ -52,7 +52,8 @@ class Stats:
 
 STATS = Stats()
 SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-                    "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}
+                    "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
+                    "Strict-Transport-Security": "max-age=31536000"}
 
 
 class RequestContext(BaseHTTPMiddleware):

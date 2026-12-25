@@ -71,7 +71,7 @@ Two layers. The executor derives a key from (tenant, AWB, NDR, action, payload),
 Backoff with jitter, `Retry-After` on 429, a 30/min per-key limiter. If the outcome stays unknown, the action remains `pending`, the customer is told it is not done yet (never a false "done"), the desk is alerted, and the scheduler retries with the same key.
 
 **How is customer data protected?**
-Names, phones and address lines are masked in every console view unless the server-checked ops token is present; customer phones are stored hashed; logs pass a PII filter and never record query strings; CSV exports have no identity; Claude sees only redacted text; TMS keys are encrypted at rest; the private dataset is not in the repository.
+Names, phones and address lines are masked in every console view unless a staff member is signed in (or uses the shared ops token); customer phones are stored hashed; logs pass a PII filter and never record query strings; CSV exports have no identity; Claude sees only redacted text; TMS keys are encrypted at rest; the private dataset is not in the repository.
 
 **Is WhatsApp live?**
 No. The Cloud API integration is complete (signed webhooks, dedupe, outbox with delivery ticks, 24 h template rule, STOP, retries) and tested against mocks of Meta's API. A free live test is ready to run with Meta's test number in pilot mode (the conversation goes to the tester's own phone); production needs a verified business number and an approved NDR template. An allowlist prevents messaging real people by accident, because sandbox NDRs share one placeholder phone.

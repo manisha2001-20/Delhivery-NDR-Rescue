@@ -10,11 +10,20 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, data model, AI design, multilingual processing, security, trade-offs |
 | [docs/API.md](docs/API.md) | Every endpoint, including the evaluation contract |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Render + Vercel + PostgreSQL, step by step, with a verification checklist |
+| [docs/SECURITY.md](docs/SECURITY.md) | Roles and accounts, the public view, data retention and erasure, database, incident response, known limits |
 | [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md) | Every requirement (M1–M6, G1–G2, bonuses) with status and evidence; security audit; what remains |
 | [docs/TESTING.md](docs/TESTING.md) | Test and evaluation report: what was run, and the real results |
 | [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) | Connecting real Claude, WhatsApp and Twilio accounts: steps, costs, verification |
 | [docs/CLIENT_NOTE.md](docs/CLIENT_NOTE.md) | One-page note to the client: what works, what was measured, what is not done |
 | [docs/COMPETITION_GUIDE.md](docs/COMPETITION_GUIDE.md) | 20-minute walkthrough, demo and failure scenarios, evaluator questions and answers |
+
+## See it work: from the NDR to the TMS
+1. Open the console, sign in under Settings (or use the shared ops token), then open **Customer Chat**.
+2. Choose any eligible NDR of the dataset by AWB, reason or language, and open the chat. The agent writes first, about that very NDR.
+3. Answer as the customer, in English, Hindi, Hinglish or Tamil: "I am available tomorrow", "Please deliver to another address", "I will pay online", "I did not place this order", "Please return the shipment", "STOP", or anything else.
+4. The panel beside the chat shows each step: NDR event, what the agent understood, the customer's decision, the TMS write-back with its real result, and the status in the console.
+
+This is a **simulation**: the real agent and the real TMS sandbox, but nobody is messaged. The Overview counts operational, simulated and evaluation conversations in separate columns. `scripts/demo_coverage.py` fills a local console with one such conversation for every eligible NDR, see [data/README.md](data/README.md).
 
 ## Status at a glance
 **Live-tested** against the real service: TMS sandbox integration and write-backs. **Implemented and tested** locally (automated + browser): agent, console, PostgreSQL, safety. **Mock-tested** (real provider APIs replaced by documented-shape mocks): Claude fallback, WhatsApp Cloud API, Twilio voice. **Deployed and verified**: console https://ndr-rescue-console.vercel.app, API https://ndr-rescue-api.onrender.com (Render, PostgreSQL); results in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). **Pending**: the first real Claude call, WhatsApp message and phone call. Details: [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md).
@@ -27,7 +36,7 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | AI | Deterministic multilingual rule parser; Claude `claude-opus-5-6` via the Anthropic Python SDK (structured JSON output) as fallback |
 | Channels | WhatsApp Business Cloud API (Graph API), Twilio Programmable Voice, web chat |
 | Console | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query, Recharts |
-| Tests | pytest (9,454, 93% line coverage), Vitest + Testing Library (126, 93% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
+| Tests | pytest (10,353, 95% line coverage), Vitest + Testing Library (183, 88% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
 | Hosting | Render (Docker web service + PostgreSQL), Vercel (static console) |
 
 ## What it does
@@ -45,14 +54,14 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 ## Results (measured on 22–24 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
 | What | Result |
 |---|---|
-| Automated backend tests (`cd backend && pytest`) | **9,454 passed on SQLite and on PostgreSQL 16.2**, 0 failed, 0 skipped; **93% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 4,379 of them, 0 skipped: the evaluation sets are not published |
+| Automated backend tests (`cd backend && pytest`) | **10,353 passed on SQLite and on PostgreSQL 18.4**, 0 failed, 0 skipped; **95% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 5,278 of them, 0 skipped: the evaluation sets are not published |
 | Requirements traceability | **45 requirements** (33 from the brief, kick-off and pilot pack; 12 derived for safety, bonus and reporting): all 45 implemented and tested, 0 missing; live parts that need credentials are marked blocked, and the pilot targets are measured but **not yet measurable** without live traffic ([docs/TRACEABILITY.md](docs/TRACEABILITY.md)) |
 | All 300 gold conversations on the **real TMS sandbox** | **300/300**, no duplicate writes; 48 sandbox 500s and 26 429s recovered |
-| Frontend unit and component tests (`cd frontend && npm test`) | **126 passed**, 93% of statements (`npm run coverage`); type check, lint and build clean |
-| Browser workflows (`e2e/`) | **17/17** on an isolated stack; on production **10 read-only passes, 0 issues** (7 skipped: the 6 write steps need approval, and the pilot-targets card, which needs `/api/metrics/business` on the server); axe **no violations** on 20 page views |
+| Frontend unit and component tests (`cd frontend && npm test`) | **161 passed**, 90% of statements (`npm run coverage`); type check, lint and build clean |
+| Browser workflows (`e2e/`) | **32/32** on an isolated stack; on production **10 read-only passes, 0 issues** (7 skipped: the 6 write steps need approval, and the pilot-targets card, which needs `/api/metrics/business` on the server); axe **no violations** on 24 page views (20 on production) |
 | 300 gold conversations replayed end to end (outcome + exact TMS writes + safety checks) | **300/300**. The parser was built while reading these samples, so treat this as an upper bound |
 | **Unseen mixed messages** (v14, v15): 160 + 160 by separate AI authors, sealed until the parser was frozen, scored once | **132/160 (83%)** and **145/160 (91%)**. No message was wrongly taken as consent |
-| **Unseen openings and answers** (v19, final code): 240 by a separate AI author, sealed, scored once | **190/240 (79%)**. **0 of 96 non-agreements taken as consent**; 59 of 96 clear yeses recognised at once, the others are asked again |
+| **Unseen openings and answers** (v19): 240 by a separate AI author, sealed, scored once | **190/240 (79%)**. **0 of 96 non-agreements taken as consent**; 59 of 96 clear yeses recognised at once, the others are asked again |
 | **Unseen answers to a proposal** (v18, the hardest set): 240 | **168/240 (70%)**, 0 of 121 wrong yeses, 63 of 119 clear yeses recognised |
 | **Hostile sets**: near-yes messages written to trick the consent rule, by separate AI authors, sealed, scored once | **0 of 160** and **0 of 200 taken as consent**. A first set (240) had found 10 wrong yeses in an earlier version; the rule was tightened |
 | Earlier unseen runs, on earlier versions | 109/120, 108/120, 177/320, 37/60, 218/320, 47/60, 45/60, 138/280 on AI-written sets, 53/60 on our own. All are development sets now ([full scorecard](docs/TESTING.md#scorecard-of-all-sets)) |
@@ -87,7 +96,7 @@ cd backend
 python -m venv .venv && . .venv/Scripts/activate      # Windows Git Bash; on macOS/Linux: . .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --port 8000    # SQLite by default; migrations run on start
-pytest                              # 9,454 tests, about 9 min (add --cov=app for coverage)
+pytest                              # 10,353 tests, about 9 min (add --cov=app for coverage)
 
 cd ../frontend
 npm install
@@ -119,7 +128,9 @@ Backend on Render (Docker web service + PostgreSQL from `render.yaml`), frontend
 
 ## Security and privacy
 - No secrets in the repository. Keys come from the environment; tenant TMS keys are stored Fernet-encrypted and identified by fingerprint.
-- Console reads mask names, phones and address lines. Unmasked data and every mutation need the server-checked `X-Ops-Token`; 10 wrong tokens from one client in 5 minutes lock that client out for the window.
+- Personal accounts with roles (viewer, agent, supervisor, admin), checked on the server; sessions expire, can be ended and are renewed; every action is in an audit log. The shared `X-Ops-Token` still works until `LEGACY_DESK_TOKEN=false`. Repeated wrong attempts lock the address, and the account.
+- Without an account, production shows a labelled demo view: customers masked, no customer conversations, logs or actions. With any TMS but the test sandbox, nothing is public.
+- Customer data can be erased on request or after `RETENTION_DAYS` (off by default). Policy and incident response: [docs/SECURITY.md](docs/SECURITY.md).
 - Logs (plain or JSON) pass through a PII filter; the access log records paths only, never query strings. CSV exports carry no customer identity.
 - Anonymous clients are rate limited (300 reads, 120 writes and 600 evaluation messages a minute each; 429 with `Retry-After`). On Render the client is identified by Cloudflare's `CF-Connecting-IP`.
 - An evaluation conversation can only be continued with the id its creator received: the id carries a random secret.

@@ -6,12 +6,14 @@ Run against a running API (with data, e.g. after `scripts/seed_demo.py`) and con
 cd e2e
 npm install
 mkdir -p shots
-OPS_TOKEN=<the server's OPS_TOKEN> npm run workflows   # 17 workflows, desktop + phone, screenshots in shots/
-npm run a11y                                          # axe-core WCAG 2.1 A/AA on 10 pages, desktop + phone
+OPS_TOKEN=<the server's OPS_TOKEN> npm run workflows   # 32 workflows, desktop + phone, screenshots in shots/
+npm run a11y                                          # axe-core WCAG 2.1 A/AA on 12 pages, desktop + phone
 ```
+`node security.mjs` checks sign-in, roles, the audit log, the public demo view and their accessibility. It opens accounts, so it is for an isolated server with an empty staff table and `PUBLIC_DASHBOARD=demo`, never for production.
+
 Environment: `BASE` (console, default `http://localhost:5173`), `API` (default `http://localhost:8000`), `BROWSER` (`msedge` default, or `chrome`). Uses the installed browser through playwright-core; nothing is downloaded. Both exit non-zero on a failure. Point `BASE`/`API` at the deployed URLs to check production.
 
-Writes: with `OPS_TOKEN` set, 6 steps write, following [docs/PRODUCTION_PLAN.md](../docs/PRODUCTION_PLAN.md):
+Writes: with `OPS_TOKEN` set, 6 customer-chat steps each simulate one eligible NDR against the TMS sandbox, and 6 more steps write, following [docs/PRODUCTION_PLAN.md](../docs/PRODUCTION_PLAN.md):
 - one new sandbox NDR, used for all of them, so no existing conversation is opened;
 - takeover, desk reply and hand-back;
 - a simulator reply;
@@ -19,4 +21,4 @@ Writes: with `OPS_TOKEN` set, 6 steps write, following [docs/PRODUCTION_PLAN.md]
 - two simulated calls;
 - a final takeover.
 
-`READ_ONLY=1` skips all 6 and sends no token; use it on production unless a write run has been approved.
+`READ_ONLY=1` skips all of them and sends no token; use it on production unless a write run has been approved.

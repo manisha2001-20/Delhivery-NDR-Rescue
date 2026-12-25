@@ -43,7 +43,7 @@ Operating a live WhatsApp Business number or telephony account during the challe
 |---|---|
 | Double-booked re-attempt (couriers penalised) | **[probed]** Without an `Idempotency-Key` the sandbox applies duplicates twice. We derive a key from (tenant, AWB, NDR, action, payload) and store it before the call; replays return the first result |
 | Sandbox 500s, 429s, 30 req/min | Jittered exponential backoff; 429 honours `Retry-After`; a per-key sliding-window limiter; outcome-unknown writes are retried later with the same key, and the customer is told honestly in the meantime |
-| Invalid writes | **[probed]** `BAD_DATE` (outside today..+3, Sunday), `BAD_SLOT`, `BAD_PINCODE`, `NOT_SERVICEABLE`, `BAD_MODE`. Everything is validated before the write |
+| Invalid writes | **[probed]** `BAD_DATE` (outside today..+3), `SUNDAY`, `BAD_SLOT`, `BAD_PINCODE`, `NOT_SERVICEABLE`, `BAD_MODE`. Everything is validated before the write |
 | The TMS accepts a re-attempt after RTO **[probed]** | Local guard on terminal statuses |
 | Promises (a 10% discount was billed to us last year) | Template-only replies, plus an outgoing guard in 4 languages, also on desk replies |
 | Legal: PII to third-party AI; STOP | Redaction before any LLM call (tested); opt-out written to the TMS and kept locally; suppression before every send |

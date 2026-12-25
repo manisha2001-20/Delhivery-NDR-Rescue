@@ -4,6 +4,7 @@ import { ArrowRight, ShieldCheck, Sparkles } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { AppConfig } from '@/types'
 import { Button, Card, ErrorBox, PageHeader, Pill } from '@/components/ui'
+import { ContactQueue } from '@/components/workflow'
 import { label, LANG_LABEL, STATE_LABEL } from '@/lib/format'
 
 type Understanding = {
@@ -49,6 +50,7 @@ export default function AgentPage() {
   return (
     <>
       <PageHeader title="AI Agent" subtitle="How the agent understands a message, which states it moves through, and the rules it can never break." />
+      <ContactQueue />
       <div className="grid gap-4 lg:grid-cols-5">
         <Card className="lg:col-span-3" title="Understanding playground" subtitle="Runs the local multilingual parser only. Nothing is sent to the TMS or to an LLM.">
           <div className="space-y-3 p-4">

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Save } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, opsToken } from '@/lib/api'
+import { api, can, session } from '@/lib/api'
 import type { AppConfig, Brand } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, PageHeader, Spinner } from '@/components/ui'
 import { cn, label, LANG_LABEL, OUTCOME_LABEL } from '@/lib/format'
@@ -16,7 +16,7 @@ export default function Brands() {
 
   return (
     <>
-      <PageHeader title="Brand Settings" subtitle="Tone, languages and which actions the agent may take, per brand. Changes apply to the next message." />
+      <PageHeader title="Brand Settings" subtitle="Tone, languages and which actions may be taken, per brand. Changes apply to the next message." />
       {brands.isError ? <ErrorBox error={brands.error} /> : !brands.data || !cfg.data ? <Spinner /> : !brands.data.length ? (
         <Empty title="No brands yet" hint="Brands are loaded from the NDR feed on first start." />
       ) : (
@@ -43,7 +43,7 @@ export default function Brands() {
 function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
   const qc = useQueryClient()
   const [f, setF] = useState(brand)
-  const canEdit = !!opsToken.get()
+  const canEdit = can('supervise')
   const save = useMutation({
     mutationFn: () => api.put<Brand>(`/api/brands/${brand.id}`, { tone: f.tone, supported_languages: f.supported_languages, allowed_actions: f.allowed_actions, greeting: f.greeting, signoff: f.signoff, voice_calls_enabled: f.voice_calls_enabled ?? true }),
     onSuccess: () => { toast.success(`${brand.name} saved`); qc.invalidateQueries({ queryKey: ['brands'] }) },
@@ -53,11 +53,12 @@ function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
     setF({ ...f, [key]: f[key].includes(v) ? f[key].filter((x) => x !== v) : [...f[key], v] })
 
   return (
-    <Card title={brand.name} subtitle={canEdit ? undefined : 'Read-only: enter the ops token in Settings to edit'}
+    <Card title={brand.name} subtitle={canEdit ? undefined : session.get() || cfg.shared_token === false ? 'Read-only: a supervisor can edit this' : 'Read-only: enter the ops token in Settings to edit'}
       action={<Button variant="primary" onClick={() => save.mutate()} loading={save.isPending} disabled={!canEdit || !f.supported_languages.length}><Save className="size-3.5" />Save</Button>}>
       <form className="space-y-5 p-4 text-sm" onSubmit={(e) => { e.preventDefault(); save.mutate() }}>
         <fieldset>
           <legend className="mb-1.5 font-medium">Tone</legend>
+          <p className="mb-2 text-xs text-ink-3">Formal: "Dear …", no short forms. The facts and questions stay the same.</p>
           <div className="flex gap-2">
             {(['friendly', 'formal'] as const).map((t) => (
               <label key={t} className={cn('cursor-pointer rounded-lg border px-3 py-2 capitalize', f.tone === t ? 'border-brand-500 bg-brand-50 text-brand-700' : 'border-line')}>
@@ -68,7 +69,7 @@ function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
         </fieldset>
         <fieldset>
           <legend className="mb-1.5 font-medium">Languages</legend>
-          <p className="mb-2 text-xs text-ink-3">If the customer writes in a language the brand does not support, the agent replies in English.</p>
+          <p className="mb-2 text-xs text-ink-3">If the customer writes in a language the brand does not support, the agent replies in English, or in the brand's first language if English is off.</p>
           <div className="flex flex-wrap gap-2">
             {cfg.languages.map((l) => (
               <label key={l} className="flex cursor-pointer items-center gap-2 rounded-lg border border-line px-3 py-2">
@@ -79,7 +80,7 @@ function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
         </fieldset>
         <fieldset>
           <legend className="mb-1.5 font-medium">Allowed actions</legend>
-          <p className="mb-2 text-xs text-ink-3">If a customer asks for an action that is not allowed here, the conversation goes to the desk instead.</p>
+          <p className="mb-2 text-xs text-ink-3">An action that is off is not offered and not carried out, by the agent or by the desk. A customer who asks for it is passed to the desk.</p>
           <div className="flex flex-wrap gap-2">
             {cfg.supported_actions.map((a) => (
               <label key={a} className="flex cursor-pointer items-center gap-2 rounded-lg border border-line px-3 py-2">
@@ -107,7 +108,7 @@ function Editor({ brand, cfg }: { brand: Brand; cfg: AppConfig }) {
             <Input value={f.signoff} maxLength={200} onChange={(e) => setF({ ...f, signoff: e.target.value })} placeholder="Team" />
           </label>
         </div>
-        <p className="text-xs text-ink-3">Greeting and sign-off are checked: text promising refunds, discounts or free delivery is rejected.</p>
+        <p className="text-xs text-ink-3">The greeting opens the first message; the sign-off ends the first and the last one. Both are checked: text promising refunds, discounts or free delivery is rejected.</p>
       </form>
     </Card>
   )

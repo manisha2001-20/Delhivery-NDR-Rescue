@@ -57,6 +57,90 @@ describe('conversation list', () => {
     })
   })
 
+  it('filters taken over from the Overview reach the API and can be cleared', async () => {
+    const api = mockApi({ 'GET /api/conversations': paged([summary()]) })
+    open('/conversations?group=pending&scope=demo&brand=Plum&language=ta&days=7')
+    fireEvent.click(await screen.findByRole('button', { name: /Plum, Tamil, last 7 days/ }))
+    const p = api.find('GET', '/api/conversations')[0].params
+    expect(['scope', 'brand', 'language', 'days'].map((k) => p.get(k))).toEqual(['demo', 'Plum', 'ta', '7'])
+    await waitFor(() => expect(loc()).toBe('/conversations?group=pending&scope=demo'))
+  })
+
+  it('pages through more conversations than fit, and a new filter starts at page 1', async () => {
+    const api = mockApi({ 'GET /api/conversations': { total: 120, page: 1, page_size: 50, items: [summary()] } })
+    const asked = () => api.find('GET', '/api/conversations').at(-1)!.params
+    open('/conversations')
+    expect(await screen.findByText('Page 1 of 3')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Next page' }))
+    await waitFor(() => expect(asked().get('page')).toBe('2'))
+    fireEvent.click(screen.getByRole('button', { name: 'Evaluation' }))
+    await waitFor(() => expect([asked().get('page'), asked().get('scope')]).toEqual(['1', 'evaluation']))
+  })
+
+  it('leads from the empty customer list to the simulated conversations, and says what they are', async () => {
+    const api = mockApi({
+      'GET /api/data/summary': { conversations: { operational: 0, simulation: 2000, evaluation: 0, demo: 0 } },
+      'GET /api/conversations': (r: Req) => (r.params.get('scope') === 'simulation' ? { ...paged([summary({ source: 'simulator' })]), total: 2000, page_size: 50 } : paged([])),
+    })
+    open('/conversations')
+    expect(await screen.findByRole('button', { name: 'Demo 2,000' })).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show the 2,000 simulated demo conversations' }))
+    expect(await screen.findByText('Simulated customers. Nobody was messaged.')).toBeTruthy()
+    expect(await screen.findByText('Page 1 of 40')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Demo 2,000' }).getAttribute('aria-pressed')).toBe('true')
+    expect(api.find('GET', '/api/conversations').at(-1)!.params.get('scope')).toBe('simulation')
+  })
+
+  it('an opened conversation shows its AWB, NDR event, status and the real result of each write', async () => {
+    const shipment = { ...conversation().shipment, ndr_id: 'NDR-77', attempt_no: 2 }
+    const write = { id: 1, type: 'reattempt', status: 'succeeded', http_status: 200, attempts: 2, error: null, completed_at: '2026-12-22T05:20:00Z' }
+    mockApi(routes(conversation({ source: 'simulator', state: 'RESOLVED', shipment, actions: [write, { ...write, id: 2, type: 'rto', status: 'failed', http_status: 422, attempts: 1, error: 'OPTED_OUT' }] })))
+    open('/conversations/c1')
+    expect(await screen.findByText('NDR-77 · attempt 2')).toBeTruthy()
+    expect(screen.getByText('Demo, simulated:')).toBeTruthy()
+    const w = screen.getByRole('region', { name: 'TMS write-back' })
+    expect(w.textContent).toMatch(/Re-attempt booked: confirmedHTTP 200 · 2 tries.*RTO confirmed: refusedHTTP 422 · 1 try.*OPTED_OUT/)
+    cleanup()
+    mockApi(routes(conversation({ actions: [] })))
+    open('/conversations/c1')
+    expect(await screen.findByText('None. This conversation wrote nothing to the TMS.')).toBeTruthy()
+  })
+
+  it('starts with the customers; tests are one click away and never mixed in', async () => {
+    const api = mockApi({
+      'GET /api/data/summary': { conversations: { operational: 0, evaluation: 9, demo: 0 } },
+      'GET /api/conversations': (r: Req) => (r.params.get('scope') === 'evaluation' ? { ...paged([summary({ source: 'eval' })]), total: 9 } : paged([])),
+    })
+    open('/conversations')
+    expect(await screen.findByText('No customer has been contacted yet')).toBeTruthy()
+    expect(screen.getByText(/The 9 test conversations are under Evaluation/)).toBeTruthy()
+    expect(api.find('GET', '/api/conversations')[0].params.get('scope')).toBe('operational')
+    expect(screen.queryByRole('button', { name: /^Prepared/ })).toBeNull() // the prepared demo set is not imported: no tab for it
+    expect(screen.getByRole('button', { name: 'Demo 0' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Evaluation 9' }))
+    expect(await screen.findByText('Evaluation API (test)')).toBeTruthy()
+  })
+
+  it('"back" returns to the same list, or to the one the conversation is in', async () => {
+    mockApi(routes(conversation({ source: 'eval' })))
+    open('/conversations/c1')
+    const back = async () => (await screen.findByRole('link', { name: 'Back to conversations' })).getAttribute('href')
+    expect(await back()).toBe('/conversations?scope=evaluation')
+    cleanup()
+    mockApi(routes(conversation({ source: 'live' })))
+    open('/conversations/c1?group=pending')
+    expect(await back()).toBe('/conversations?group=pending')
+  })
+
+  it('a demo record is marked and offers no action, even with the ops token', async () => {
+    desk()
+    mockApi(routes(conversation({ source: 'demo' }), { 'GET /api/conversations': paged([summary({ source: 'demo' })]) }))
+    open('/conversations/c1')
+    expect((await screen.findByRole('note')).textContent).toContain('No customer was contacted')
+    expect((screen.getByRole('button', { name: /Take over/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /silence/i })).toBeNull()
+  })
+
   it('opening a conversation keeps the filters in the URL', async () => {
     mockApi(routes(conversation()))
     open('/conversations?group=pending')
@@ -139,6 +223,34 @@ describe('desk workflow (takeover → reply → hand back)', () => {
     await waitFor(() => expect(box.value).toBe(''))
     expect(api.find('POST', '/api/conversations/c1/operator-message').map((c) => (c.body as { text: string }).text))
       .toEqual(['We will refund you 100%', 'Your parcel will come tomorrow evening.'])
+  })
+
+  const as = (role: string, permissions: string[]) => localStorage.setItem('ndr-session', JSON.stringify({ token: 't', since: Date.now(), expires_at: new Date(Date.now() + 3.6e6).toISOString(), ends_at: new Date(Date.now() + 3.6e7).toISOString(), staff: { username: 'b', name: 'B', role, permissions, must_change_password: false } }))
+  const theirs = conversation({ mode: 'human', state: 'HUMAN_HANDOFF', status_group: 'escalated', owner: 'Asha V', owner_is_you: false })
+
+  it('a colleague\'s conversation: an agent reads who has it and can do nothing', async () => {
+    as('agent', ['read', 'pii', 'desk'])
+    mockApi(routes(theirs)); open('/conversations/c1')
+    expect(await screen.findByText(/Asha V answers this customer; the AI is paused\. A supervisor can change that/)).toBeTruthy()
+    expect((screen.getByRole('button', { name: /Hand back/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByLabelText('Desk reply') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: /Take over/ })).toBeNull(); expect(screen.queryByLabelText('Action')).toBeNull()
+  })
+
+  it('a colleague\'s conversation: a supervisor takes it over', async () => {
+    as('supervisor', ['read', 'pii', 'desk', 'supervise'])
+    const api = mockApi(routes(theirs, { 'POST /api/conversations/c1/takeover': { id: 'c1', mode: 'human' } })); open('/conversations/c1')
+    fireEvent.click(await screen.findByRole('button', { name: 'Take over from Asha V' }))
+    await waitFor(() => expect(api.find('POST', '/api/conversations/c1/takeover')).toHaveLength(1))
+    expect((screen.getByRole('button', { name: /Hand back/ }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('one\'s own conversation: reply and hand back, no second take over', async () => {
+    as('agent', ['read', 'pii', 'desk'])
+    mockApi(routes({ ...theirs, owner_is_you: true })); open('/conversations/c1')
+    expect(await screen.findByText(/The AI is paused until you hand it back/)).toBeTruthy()
+    expect((screen.getByLabelText('Desk reply') as HTMLInputElement).disabled).toBe(false)
+    expect(screen.queryByRole('button', { name: /Take over/ })).toBeNull()
   })
 
   it('hand back to the AI', async () => {

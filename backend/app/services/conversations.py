@@ -4,9 +4,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections import defaultdict
+from datetime import timedelta
+from weakref import WeakValueDictionary
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.agents import agent as A
@@ -17,9 +18,12 @@ from app.core.config import get_settings
 from app.core.pii import redact_text
 from app.core.text import clean_text
 from app.integrations.tms.client import TmsClient, TmsError
-from app.models.entities import Brand, Conversation, LlmUsage, Message, NdrEvent, Shipment, Tenant, utcnow
-from app.services.actions import TmsExecutor, add_timeline, apply_tms_view, is_suppressed
+from app.models.entities import Action, Conversation, LlmUsage, Message, NdrEvent, Shipment, Tenant, as_utc, utcnow
+from app.services.actions import TmsExecutor, add_timeline, apply_tms_view, confirms, is_suppressed
+from app.services.staff import CUSTOMER, SYSTEM, audit
+from app.services.brands import settings_of
 from app.services.ingest import upsert_ndr
+from app.services.privacy import typed_address
 
 NO_CALL_RE = re.compile(
     r"(?:don'?t|do not|never|no)\s+(?:phone\s+)?call|call\s+(?:mat|na|nahi|mat\s+karo)|"
@@ -33,10 +37,21 @@ DONE_STATES = {A.RESOLVED, A.RTO_CONFIRMED, A.OPTED_OUT, A.CLOSED}
 ACTIVE_STATES = {A.NEW, A.CONTACTED, A.WAITING, A.COLLECTING_SLOT, A.COLLECTING_ADDRESS, A.VALIDATING_PINCODE,
                  A.AWAITING_CONFIRMATION, A.PROCESSING}
 
-_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()  # a lock lives as long as somebody holds or awaits it
+
+
+def lock(key: str) -> asyncio.Lock:
+    held = _locks.get(key)
+    if held is None:
+        held = _locks[key] = asyncio.Lock()
+    return held
 
 
 class NotFound(Exception):
+    pass
+
+
+class NdrClosed(Exception):
     pass
 
 
@@ -53,18 +68,25 @@ def scope_for(tenant: Tenant, conv: Conversation | None = None) -> str:
     return get_settings().opt_out_scope
 
 
+def said_stop(db: Session, conv: Conversation | None, shipment: Shipment) -> bool:
+    """Has the customer said STOP, here or in another conversation of the same phone number? Asked before anything reaches them:
+    a conversation that was already open when they said STOP elsewhere knows nothing of it by itself."""
+    tenant = db.get(Tenant, shipment.tenant_id)
+    return (conv is not None and conv.state == A.OPTED_OUT) or is_suppressed(db, tenant, shipment, scope_for(tenant, conv))
+
+
 def shipment_view(shipment: Shipment, ndr: NdrEvent) -> A.ShipmentView:
-    brand: Brand | None = shipment.brand
+    brand = settings_of(shipment.brand)
     name = ndr.customer_name or (shipment.customer.name if shipment.customer else "")
     item = (shipment.items[0].get("name") if shipment.items else "") or ""
     addr = shipment.address or {}
     parts = [p.strip() for p in str(addr.get("line1", "")).split(",") if p.strip()]
     return A.ShipmentView(
-        awb=shipment.awb, brand=brand.name if brand else "your brand", reason_code=ndr.reason_code,
+        awb=shipment.awb, brand=brand.name, reason_code=ndr.reason_code,
         first_name=(name.split() or ["there"])[0], item=item, cod_amount=shipment.cod_amount,
         city=addr.get("city", ""), payment_mode=shipment.payment_mode,
-        allowed_actions=list(brand.allowed_actions) if brand else sorted(A.SUPPORTED_ACTIONS),
-        greeting=(brand.greeting if brand else "") or "", known_names=[name] if name else [],
+        allowed_actions=brand.actions, tone=brand.tone, languages=brand.languages,
+        greeting=brand.greeting, signoff=brand.signoff, known_names=[name] if name else [],
         known_address_parts=parts + [str(addr.get("pincode", ""))], pincode=str(addr.get("pincode", "") or ""),
     )
 
@@ -103,13 +125,13 @@ def _initial_language(ndr: NdrEvent) -> str:
     return lang_or_default(ndr.preferred_language)
 
 
-def _store_outbound(db: Session, conv: Conversation, texts: list[str], sender: str = "ai") -> list[str]:
+def _store_outbound(db: Session, conv: Conversation, texts: list[str], sender: str = "ai", language: str | None = None) -> list[str]:
     sent = []
     for text in texts:
         if check_outgoing(text):  # defence in depth: templates never trigger this
             log.error("blocked an unsafe outbound message in conversation %s", conv.id)
             continue
-        db.add(Message(conversation_id=conv.id, direction="outbound", sender=sender, text=text, language=conv.language,
+        db.add(Message(conversation_id=conv.id, direction="outbound", sender=sender, text=text, language=language or conv.language,
                        delivery_status="queued" if conv.channel == "whatsapp" else None))
         sent.append(text)
     if sent:
@@ -126,17 +148,25 @@ def latest_conversation(db: Session, shipment: Shipment, ndr: NdrEvent) -> Conve
                      .order_by(Conversation.created_at.desc()))
 
 
-async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb: str, *, source: str = "live",
-                             ndr_raw: dict | None = None, check_shipment: bool = True,
-                             channel: str = "web", pilot_recipient: str | None = None,
+async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb: str, **kw,
                              ) -> tuple[Conversation, list[str], bool]:
     """Start (or return the existing) conversation for the shipment's current NDR.
-    Returns (conversation, opener messages, created)."""
+    Returns (conversation, opener messages, created). One start at a time per shipment: the sync, a webhook and a
+    desk click may come together, and each would otherwise find no conversation and open its own."""
+    async with lock(f"start:{tenant.id}:{awb}"):
+        return await _start_conversation(db, tenant, client, awb, **kw)
+
+
+async def _start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb: str, *, source: str = "live",
+                              ndr_raw: dict | None = None, check_shipment: bool = True,
+                              channel: str = "web", pilot_recipient: str | None = None,
+                              conversation_id: str | None = None, only_open: bool = False,
+                              ) -> tuple[Conversation, list[str], bool]:
     if ndr_raw is None:
         ndr_raw = await client.find_ndr(awb)
         if ndr_raw is None:
             raise NotFound(f"No NDR found in the TMS for AWB {awb}")
-    shipment, ndr, _ = upsert_ndr(db, tenant, ndr_raw, source="eval" if source == "eval" else "poll")
+    shipment, ndr, _ = upsert_ndr(db, tenant, ndr_raw, source=source if source in ("eval", "demo") else "poll")
 
     existing = latest_conversation(db, shipment, ndr)
     if existing is not None:
@@ -148,11 +178,16 @@ async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb
             apply_tms_view(shipment, await client.get_shipment(shipment.awb))
         except TmsError as exc:  # non-fatal: we still have the NDR record
             log.warning("shipment lookup failed for new conversation: %s", exc.code)
+    if only_open and (ndr.tms_status != "open" or shipment.status != "NDR"):
+        db.commit()  # keep what the TMS just said, contact nobody
+        raise NdrClosed(awb)
 
     lang = _initial_language(ndr)
     conv = Conversation(tenant_id=tenant.id, shipment_id=shipment.id, ndr_event_id=ndr.id, source=source,
                         state=A.NEW, language=lang, channel=channel,
                         context={"pilot_recipient": pilot_recipient} if pilot_recipient else {})
+    if conversation_id:
+        conv.id = conversation_id
     db.add(conv)
     db.flush()
     if is_suppressed(db, tenant, shipment, scope_for(tenant, conv)):
@@ -162,10 +197,10 @@ async def start_conversation(db: Session, tenant: Tenant, client: TmsClient, awb
         db.commit()
         return conv, [], True
     agent = A.NdrAgent(shipment_view(shipment, ndr), executor=None, ops_contact=get_settings().ops_contact)  # type: ignore[arg-type]
-    opener = _store_outbound(db, conv, agent.opener(lang))
+    opener = _store_outbound(db, conv, agent.opener(lang), language=agent.speaks(lang))
     conv.state = A.WAITING
     add_timeline(db, shipment, "CONTACTED", conversation=conv,
-                 ai_decision=f"opened conversation for {ndr.reason_code} in {lang}")
+                 ai_decision=f"opened conversation for {ndr.reason_code} in {agent.speaks(lang)}")
     db.commit()
     return conv, opener, True
 
@@ -189,7 +224,7 @@ def _load(db: Session, conv: Conversation) -> tuple[Shipment, NdrEvent, Tenant]:
 
 async def handle_customer_messages(db: Session, conv: Conversation, texts: list[str], client: TmsClient, *,
                                    llm=None, use_llm: bool = True, external_ids: list[str] | None = None) -> list[str]:
-    async with _locks[conv.id]:
+    async with lock(conv.id):
         db.refresh(conv)
         shipment, ndr, tenant = _load(db, conv)
         if not texts:
@@ -211,9 +246,9 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
     db.add(msg)
     conv.last_customer_at = utcnow()
     view = shipment_view(shipment, ndr)
-    masked = redact_text(text, view.known_names, view.known_address_parts)
+    masked = redact_text(text, view.known_names, view.known_address_parts + sorted(typed_address(text)))
 
-    if conv.state == A.OPTED_OUT or shipment.opted_out:
+    if said_stop(db, conv, shipment):
         conv.state = A.OPTED_OUT
         add_timeline(db, shipment, "CUSTOMER_MESSAGE", conversation=conv, customer_text=masked,
                      ai_decision="customer opted out: nothing sent")
@@ -232,6 +267,8 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
     msg.intent, msg.language = res.intent, lang
     conv.language = lang
     if NO_CALL_RE.search(text):
+        if not ctx.get("no_calls") and conv.source != "demo":
+            audit(db, "no calls request", actor=CUSTOMER, target=shipment.awb, result="done", detail=f"conversation {conv.id} ({conv.source})")
         ctx = {**ctx, "no_calls": True}  # voice-call consent withdrawn; chat continues
     conv.context = ctx
     conv.state = res.state
@@ -244,7 +281,7 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
         u = res.llm_usage
         db.add(LlmUsage(conversation_id=conv.id, model=u["model"], input_tokens=u["input_tokens"],
                         output_tokens=u["output_tokens"], cost_usd=cost_usd(u["input_tokens"], u["output_tokens"])))
-    sent = _store_outbound(db, conv, res.replies)
+    sent = _store_outbound(db, conv, res.replies, language=agent.speaks(lang))
     msg.nlu = {**(res.nlu or {}), "decision": structured_decision(res, ctx, lang, sent)}
     api_action = ", ".join(a["type"] for a in res.actions) or None
     api_result = ", ".join(("ok" if a["ok"] else f"failed: {a['error']}") for a in res.actions) or None
@@ -260,9 +297,14 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
 async def _handle_silence(db: Session, conv: Conversation, shipment: Shipment, ndr: NdrEvent) -> list[str]:
     if conv.mode == "human" or conv.state == A.OPTED_OUT:
         return []
+    if said_stop(db, conv, shipment):
+        conv.state = A.OPTED_OUT
+        add_timeline(db, shipment, "SUPPRESSED", conversation=conv, ai_decision="customer opted out elsewhere: no reminder")
+        db.commit()
+        return []
     agent = A.NdrAgent(shipment_view(shipment, ndr), executor=None, ops_contact=get_settings().ops_contact)  # type: ignore[arg-type]
     res = agent.on_silence(conv.state, conv.reminders_sent, conv.language)
-    sent = _store_outbound(db, conv, res.replies)
+    sent = _store_outbound(db, conv, res.replies, language=agent.speaks(conv.language))
     if sent:
         conv.reminders_sent += 1
         add_timeline(db, shipment, "REMINDER", conversation=conv, ai_decision=res.decision)
@@ -285,16 +327,25 @@ async def _maybe_voice_call(db: Session, conv: Conversation, shipment: Shipment,
 
 
 # ------------------------------------------------------------------ desk operations
-def takeover(db: Session, conv: Conversation, operator: str = "desk") -> Conversation:
+def owner_of(conv: Conversation) -> dict | None:
+    """The person who took the conversation over: {id, name}. None if nobody did, or if it was the shared token, which names nobody."""
+    return (conv.context or {}).get("owner") if conv.mode == "human" else None
+
+
+def takeover(db: Session, conv: Conversation, operator: str = "desk", staff_id: int | None = None) -> Conversation:
     shipment = db.get(Shipment, conv.shipment_id)
+    before = owner_of(conv)
     conv.mode = "human"
     ctx = dict(conv.context or {})
     ctx["handoff_locked"] = True
+    ctx.pop("owner", None)
+    if staff_id is not None:
+        ctx["owner"] = {"id": staff_id, "name": operator}
     conv.context = ctx
     if conv.state not in DONE_STATES:
         conv.state = A.HUMAN_HANDOFF
         conv.handoff_reason = conv.handoff_reason or "desk_takeover"
-    add_timeline(db, shipment, "HUMAN_TAKEOVER", conversation=conv, ai_decision=f"{operator} took over; AI paused",
+    add_timeline(db, shipment, "HUMAN_TAKEOVER", conversation=conv, ai_decision=f"{operator} took over{' from a colleague' if before and before['id'] != staff_id else ''}; AI paused",
                  human=True)
     db.commit()
     return conv
@@ -306,6 +357,7 @@ def resume_ai(db: Session, conv: Conversation, operator: str = "desk") -> Conver
     ctx = dict(conv.context or {})
     ctx["handoff_locked"] = False
     ctx.pop("pending", None)
+    ctx.pop("owner", None)
     conv.context = ctx
     if conv.state == A.HUMAN_HANDOFF:
         conv.state = A.WAITING
@@ -317,7 +369,7 @@ def resume_ai(db: Session, conv: Conversation, operator: str = "desk") -> Conver
 
 def operator_message(db: Session, conv: Conversation, text: str, operator: str = "desk") -> Message:
     shipment = db.get(Shipment, conv.shipment_id)
-    if conv.state == A.OPTED_OUT or shipment.opted_out:
+    if said_stop(db, conv, shipment):
         raise PolicyViolation("Customer opted out: messaging is blocked")
     if conv.mode != "human":
         raise PolicyViolation("Take over the conversation before messaging the customer")
@@ -338,6 +390,8 @@ async def operator_action(db: Session, conv: Conversation, client: TmsClient, ac
     shipment, ndr, tenant = _load(db, conv)
     if action not in A.SUPPORTED_ACTIONS:
         raise PolicyViolation(f"Unsupported action {action}")
+    if action not in settings_of(shipment.brand).actions:  # the brand's rule binds the desk too, not only the AI
+        raise PolicyViolation(f"{shipment.brand.name} does not allow this action. A supervisor can change that in Brand settings.")
     if action == "address_update":
         check = await TmsExecutor(db, tenant, client, shipment, ndr, conv).check_pincode(str(payload.get("pincode", "")))
         if check is not None and not check.get("serviceable"):
@@ -352,11 +406,66 @@ async def operator_action(db: Session, conv: Conversation, client: TmsClient, ac
     return out
 
 
+def recoverable():
+    """Writes whose outcome is unknown. One that was never tried may be on its way in another request right now, so it only counts
+    after a few minutes (a crash left it behind)."""
+    return select(Action).where(Action.status == "pending", Action.attempts < 8,
+                                or_(Action.attempts > 0, Action.created_at < utcnow() - timedelta(minutes=5)),
+                                Action.tenant_id.not_in(select(Tenant.id).where(Tenant.label == "demo")))
+
+
+def withdrawn(db: Session, row: Action, conv: Conversation | None, shipment: Shipment) -> str | None:
+    """Why a write that is still unconfirmed must not be sent again, or None.
+
+    The customer's yes was given for that moment. If the customer has written anything but another yes since, that yes may no
+    longer hold ("no wait, deliver it"), so the write is not repeated behind their back. The same if the desk took over."""
+    if row.type == "opt_out":
+        return None  # STOP is always carried through
+    if said_stop(db, conv, shipment):
+        return "the customer opted out"
+    if conv is None or row.actor != "ai":
+        return None  # the desk's own action: its decision
+    if conv.mode == "human":
+        return "the desk took over"
+    if row.type not in settings_of(shipment.brand).actions:
+        return "the brand switched this action off"
+    said = db.scalars(select(Message).where(Message.conversation_id == conv.id, Message.direction == "inbound")
+                      .order_by(Message.id.desc())).all()
+    for m in said:
+        d = (m.nlu or {}).get("decision") or {}
+        if d.get("action") == ACTION_NAMES[row.type] and str(d.get("action_status", "")).startswith("failed:"):
+            return None  # this is the yes the write belongs to, and nothing else came after it
+        if m.nlu is None and as_utc(m.created_at) <= as_utc(row.created_at):
+            return None  # the server stopped in the middle of that turn
+        if m.intent != "yes":
+            return "the customer wrote again"
+    return None
+
+
+async def _stop_retry(db: Session, row: Action, conv: Conversation | None, shipment: Shipment, client: TmsClient, why: str) -> None:
+    """Ask the TMS once whether the earlier attempt arrived after all; nothing is written. Then the desk has the case."""
+    try:
+        seen = await client.get_shipment(shipment.awb)
+    except TmsError:
+        return  # still unknown: look again in the next run
+    landed = confirms(row.type, row.payload, seen)
+    apply_tms_view(shipment, {**seen, "opted_out": True} if shipment.opted_out and isinstance(seen, dict) else seen)
+    row.status, row.completed_at = ("succeeded" if landed else "failed"), utcnow()
+    row.error = None if landed else f"WITHDRAWN: {why} before the TMS confirmed; not sent again"
+    if landed:
+        row.response = seen
+    add_timeline(db, shipment, "WRITE_WITHDRAWN", conversation=conv, api_action=f"GET shipment ({row.type})",
+                 api_result=f"{why}: " + ("the first attempt had arrived; the desk must check it" if landed else "not sent again"))
+    audit(db, f"TMS {row.type}", actor=SYSTEM, target=shipment.awb, result="done" if landed else "withdrawn", detail=f"recovery, {why}")
+    if landed and conv is not None and conv.state != A.OPTED_OUT:
+        conv.state, conv.handoff_reason = A.HUMAN_HANDOFF, "withdrawn_write_arrived"
+        conv.outcome = _merge_outcome(conv.outcome, row.type)
+    db.commit()
+
+
 async def retry_pending_actions(db: Session, make_client) -> int:
     """Background recovery: re-send writes whose outcome is unknown, with the same key."""
-    from app.models.entities import Action
-
-    rows = db.scalars(select(Action).where(Action.status == "pending", Action.attempts < 8)).all()
+    rows = db.scalars(recoverable()).all()
     done = 0
     for row in rows:
         shipment = db.get(Shipment, row.shipment_id)
@@ -367,8 +476,16 @@ async def retry_pending_actions(db: Session, make_client) -> int:
             continue
         from app.services.tenants import tenant_api_key
 
-        async with make_client(tenant_api_key(tenant)) as client:
-            ex = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor=row.actor)
+        async with lock(conv.id), make_client(tenant_api_key(tenant)) as client:  # not while the customer's next message is handled
+            for x in (row, conv, shipment):
+                db.refresh(x)
+            if row.status != "pending":
+                continue
+            why = withdrawn(db, row, conv, shipment)
+            if why:
+                await _stop_retry(db, row, conv, shipment, client, why)
+                continue
+            ex = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor=row.actor, recovery=True)
             out = await ex.send(row)
         if out.ok and conv is not None and row.type != "opt_out":
             done += 1
@@ -376,10 +493,10 @@ async def retry_pending_actions(db: Session, make_client) -> int:
             if conv.mode == "ai" and conv.handoff_reason == "tms_unavailable":
                 agent = A.NdrAgent(shipment_view(shipment, ndr), executor=None,  # type: ignore[arg-type]
                                    ops_contact=get_settings().ops_contact)
+                lang = agent.speaks(conv.language)
                 text = agent._r({"reattempt": "reattempt_done", "address_update": "address_done",
-                                 "prepaid": "prepaid_done", "rto": "rto_done"}[row.type], conv.language,
-                                **_done_kwargs(agent, row, conv.language))
-                _store_outbound(db, conv, [text])
+                                 "prepaid": "prepaid_done", "rto": "rto_done"}[row.type], lang, **_done_kwargs(agent, row, lang))
+                _store_outbound(db, conv, [text], language=lang)
                 conv.state = A.RTO_CONFIRMED if row.type == "rto" else A.RESOLVED
                 conv.resolved_at = conv.resolved_at or utcnow()
             db.commit()

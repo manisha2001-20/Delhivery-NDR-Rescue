@@ -10,7 +10,7 @@
 - **Nothing without a clear yes.** The agent proposes one exact change and writes it only when the customer agrees to it.
 - **STOP is final.** The customer gets one confirmation and no further messages, also for later parcels.
 - **No promises.** Refunds, discounts and free delivery are blocked, for the agent and for the desk.
-- **Privacy.** Phone numbers and addresses are masked without the desk token and are not sent to an AI provider.
+- **Privacy.** Phone numbers and addresses are masked without a sign-in and are not sent to an AI provider.
 
 **What we measured**
 

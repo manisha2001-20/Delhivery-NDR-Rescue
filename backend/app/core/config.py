@@ -70,6 +70,21 @@ class Settings(BaseSettings):
     secret_key: str = Field(default="dev-only-change-me")
     ops_token: str = "demo-ops-token"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    # The shared OPS_TOKEN keeps working until every member of staff has an account; then set this to false.
+    legacy_desk_token: bool = True
+    # What a visitor without an account sees. masked: every page, customer data masked. demo: the jury view, a short list of
+    # pages without customer conversations, logs or sync, and only on the TMS sandbox. off: nothing. Empty: demo in
+    # production, masked elsewhere.
+    public_dashboard: str = Field(default="", pattern="^(|masked|demo|off)$")
+    session_idle_minutes: int = Field(default=60, ge=5, le=1440)  # a session ends after this long without use ...
+    session_max_hours: int = Field(default=12, ge=1, le=72)       # ... and after this long in any case
+    # Customer data of closed cases is erased this long after the last activity (docs/SECURITY.md). 0 = never automatically.
+    retention_days: int = Field(default=0, ge=0)
+    log_retention_days: int = Field(default=90, ge=7)
+    # PostgreSQL: disable | prefer | require | verify-ca | verify-full. Empty: require for a host name with a dot (public
+    # internet), otherwise the driver's default (encrypted if the server offers it).
+    database_sslmode: str = Field(default="", pattern="^(|disable|prefer|require|verify-ca|verify-full)$")
+    run_migrations: bool = True  # false: the app's database user may not change the schema; migrate separately
 
     # Background jobs
     enable_background_jobs: bool = True
@@ -120,6 +135,17 @@ class Settings(BaseSettings):
         # Credentials pasted into a dashboard or .env often carry spaces, a newline or quotes; none of
         # those can be part of a key, so they are removed before use (and before validation below).
         return v.strip().strip('"').strip("'").strip() if isinstance(v, str) else v
+
+    @field_validator("retention_days")
+    @classmethod
+    def _retention_is_not_a_typo(cls, v):
+        if 0 < v < 30:
+            raise ValueError("RETENTION_DAYS must be 0 (off) or at least 30")
+        return v
+
+    @property
+    def public_mode(self) -> str:
+        return self.public_dashboard or ("demo" if self.app_env == "production" else "masked")
 
     @field_validator("ops_token", mode="before")
     @classmethod

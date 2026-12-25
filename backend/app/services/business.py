@@ -23,12 +23,11 @@ from statistics import median
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.core.config import get_settings
 from app.models.entities import Action, Conversation, Message, NdrEvent, Shipment, as_utc
 from app.services.conversations import RESCUE_OUTCOMES
 from app.services.metrics import Filters, _conversations
+from app.services.origins import is_sandbox
 
-SANDBOX_HOSTS = ("d2fx6o52qv8n2b.cloudfront.net",)
 REAL_SOURCES = ("live", "whatsapp")  # evaluator and simulator conversations are never business traffic
 CONTACT_TARGET_MIN = 30
 TERMINAL_DELIVERED = "DELIVERED"
@@ -86,8 +85,7 @@ def reattempt_outcome(db: Session, conv: Conversation, booked_at) -> str:
 
 def business_targets(db: Session, f: Filters | None = None, *, scope: str = "real") -> dict:
     f = f or Filters()
-    s = get_settings()
-    sandbox = any(h in s.tms_base_url for h in SANDBOX_HOSTS)
+    sandbox = is_sandbox()
     convs = [c for c in _conversations(db, f) if scope == "all" or c.source in REAL_SOURCES]
     ids = [c.id for c in convs]
     first_out = _first_outbound(db, ids)

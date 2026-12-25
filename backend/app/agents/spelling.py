@@ -64,7 +64,8 @@ def _fix(m: re.Match) -> str:
 
 
 # English words that Hindi and Tamil write in several ways
-_LOANS = [(re.compile(r"(?<=[a-z] )n(?= [a-z])"), "and"), (re.compile(r"वापि(?=स)"), "वाप"), (re.compile(r"வேணா(?:ம்|ங்க)?(?![\u0B80-\u0BFF])"), "வேண்டாம்"), (re.compile(r"तड़के"), "सुबह"),
+_LOANS = [(re.compile(r"\b(?:shipment|consignment)(?=s?\b)"), "parcel"), (re.compile(r"शिपमेंट"), "पार्सल"), (re.compile(r"ஷிப்மெ(?:ண்|ன்)ட்"), "பார்சல்"),
+          (re.compile(r"(?<=[a-z] )n(?= [a-z])"), "and"), (re.compile(r"वापि(?=स)"), "वाप"), (re.compile(r"வேணா(?:ம்|ங்க)?(?![\u0B80-\u0BFF])"), "வேண்டாம்"), (re.compile(r"तड़के"), "सुबह"),
           (re.compile(r"(?:^|(?<=[,.!;]\s)|(?<=[,.!;])|(?<=\band\s))ill(?=\s+(?:pay|be|take|do|come|send|collect|call|tell|let|keep|have|get)\b)"), "i'll"),
           (re.compile(r"(?<![\u0900-\u097F])साम(?![\u0900-\u097F])"), "शाम"), (re.compile(r"(?<=ठीक )हे(?![\u0900-\u097F])"), "है"), (re.compile(r"(?<![\u0900-\u097F])नही(?![\u0900-\u097F])"), "नहीं"),
           (re.compile(r"कै(?:ं|न्)सि?ल|केंसि?ल"), "कैंसल"), (re.compile(r"रि(?:ट|टर)न(?![\u0900-\u097F])"), "रिटर्न"), (re.compile(r"கே(?:ன்|ண்)ச(?:ல்|ில்)|கான்சல்"), "கேன்சல்"), (re.compile(r"ரிட(?:ர்|ன)ன்?(?=[\s,.!?]|$)|ரிட்டன்(?=[\s,.!?]|$)"), "ரிட்டர்ன்")]

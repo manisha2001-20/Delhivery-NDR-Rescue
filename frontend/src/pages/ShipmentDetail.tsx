@@ -1,12 +1,13 @@
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Lock, MessageSquarePlus, RefreshCw } from 'lucide-react'
+import { FlaskConical, ArrowLeft, Lock, MessageSquarePlus, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, opsToken } from '@/lib/api'
-import type { TimelineItem } from '@/types'
+import { api, can } from '@/lib/api'
+import type { TimelineItem, WorkflowPlan } from '@/types'
 import { Button, Card, ErrorBox, ModeBadge, OutcomeBadge, PageHeader, Pill, Spinner, StateBadge } from '@/components/ui'
 import { Timeline } from '@/components/Timeline'
-import { dateTime, label, LANG_LABEL, REASON_LABEL } from '@/lib/format'
+import { PlanCard } from '@/components/workflow'
+import { ACTION_LABEL, dateTime, label, LANG_LABEL, ORIGIN_LABEL, REASON_LABEL, SOURCE_LABEL } from '@/lib/format'
 
 type Detail = {
   awb: string
@@ -21,11 +22,12 @@ type Detail = {
   last_synced_at: string | null
   customer: { name: string; phone: string | null }
   address: { line1?: string; landmark?: string; city?: string; pincode?: string }
-  ndr_events: { ndr_id: string; reason_code: string; courier_remark: string; attempt_no: number; attempted_at: string; tms_status: string; source: string }[]
+  ndr_events: { ndr_id: string; reason_code: string; courier_remark: string; attempt_no: number; attempted_at: string; tms_status: string; source: string; origin?: string }[]
   conversations: { id: string; state: string; mode: string; outcome: string | null; language: string; source: string; created_at: string }[]
   actions: { id: number; type: string; status: string; attempts: number; http_status: number | null; actor: string; error: string | null; idempotency_key: string; payload: Record<string, unknown>; created_at: string }[]
   timeline: TimelineItem[]
   tms_timeline: { at: string; event: string; detail?: string }[]
+  workflow?: WorkflowPlan | null
   pii_revealed: boolean
 }
 
@@ -34,7 +36,7 @@ export default function ShipmentDetail() {
   const nav = useNavigate()
   const qc = useQueryClient()
   const q = useQuery({ queryKey: ['shipment', awb], queryFn: () => api.get<Detail>(`/api/shipments/${awb}`) })
-  const canAct = !!opsToken.get()
+  const canAct = can('desk')
   const refresh = useMutation({
     mutationFn: () => api.post(`/api/shipments/${awb}/refresh`),
     onSuccess: () => { toast.success('Refreshed from the TMS'); qc.invalidateQueries({ queryKey: ['shipment', awb] }) },
@@ -50,24 +52,29 @@ export default function ShipmentDetail() {
   if (!q.data) return <Spinner />
   const d = q.data
   const ndr = d.ndr_events[d.ndr_events.length - 1]
+  const last = d.timeline[d.timeline.length - 1]
+  const blocked = !!d.workflow?.blocked_by && d.workflow.blocked_by !== 'has_conversation'
 
   return (
     <>
       <Link to="/shipments" className="mb-3 inline-flex items-center gap-1 text-xs text-ink-2 hover:text-ink"><ArrowLeft className="size-3.5" />All shipments</Link>
       <PageHeader
         title={d.awb}
-        subtitle={`${d.brand} · ${label(REASON_LABEL, ndr?.reason_code)} · attempt ${ndr?.attempt_no ?? '—'}`}
+        subtitle={`${d.brand} · ${label(REASON_LABEL, ndr?.reason_code)} · attempt ${ndr?.attempt_no ?? '—'}${ndr?.origin ? ` · record source: ${label(ORIGIN_LABEL, ndr.origin)}` : ''}`}
         actions={
           <>
-            <Button onClick={() => refresh.mutate()} loading={refresh.isPending} disabled={!canAct} title={canAct ? '' : 'Enter the ops token in Settings'}><RefreshCw className="size-3.5" />Refresh from TMS</Button>
-            {!d.conversations.length && <Button variant="primary" onClick={() => start.mutate()} loading={start.isPending} disabled={!canAct || d.opted_out}><MessageSquarePlus className="size-3.5" />Contact customer</Button>}
+            <Button onClick={() => refresh.mutate()} loading={refresh.isPending} disabled={!canAct} title={canAct ? '' : 'Sign in under Settings'}><RefreshCw className="size-3.5" />Refresh from TMS</Button>
+            {(d.workflow?.simulation?.allowed || d.workflow?.conversation?.scope === 'simulation') && <Link to={`/chat?awb=${d.awb}`} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3.5 text-sm font-medium hover:bg-canvas"><FlaskConical className="size-3.5" aria-hidden />Simulate as customer</Link>}
+            {!d.conversations.length && <Button variant="primary" onClick={() => start.mutate()} loading={start.isPending} disabled={!canAct || d.opted_out || blocked} title={blocked ? d.workflow?.blocked_reason ?? '' : ''}><MessageSquarePlus className="size-3.5" />Contact customer</Button>}
           </>
         }
       />
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-1">
+          {d.workflow && <PlanCard plan={d.workflow} latest={last && { what: label(ACTION_LABEL, last.kind), at: last.at }} />}
           <Card title="Shipment" action={!d.pii_revealed && <Pill className="border-line bg-canvas text-ink-2"><Lock className="size-3" />PII masked</Pill>}>
             <dl className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-2 px-4 py-3 text-sm">
+              <dt className="text-ink-3">NDR</dt><dd>{ndr?.ndr_id}{ndr && <span className="text-ink-2"> · failed {dateTime(ndr.attempted_at)}</span>}</dd>
               <dt className="text-ink-3">TMS status</dt><dd className="font-medium">{label({}, d.status)}</dd>
               <dt className="text-ink-3">Payment</dt><dd>{d.payment_mode}{d.payment_mode === 'COD' && ` · ₹${d.cod_amount}`}</dd>
               {d.payment_link && <><dt className="text-ink-3">Pay link</dt><dd className="truncate font-mono text-xs">{d.payment_link}</dd></>}
@@ -87,7 +94,7 @@ export default function ShipmentDetail() {
                   <li key={c.id}>
                     <Link to={`/conversations/${c.id}`} className="flex items-center justify-between gap-2 px-4 py-2.5 hover:bg-canvas">
                       <div className="flex flex-wrap items-center gap-1.5"><StateBadge state={c.state} /><ModeBadge mode={c.mode} /><OutcomeBadge outcome={c.outcome} /></div>
-                      <span className="text-xs text-ink-3">{label(LANG_LABEL, c.language)} · {c.source}</span>
+                      <span className="text-xs text-ink-3">{label(LANG_LABEL, c.language)} · {label(SOURCE_LABEL, c.source)}</span>
                     </Link>
                   </li>
                 ))}

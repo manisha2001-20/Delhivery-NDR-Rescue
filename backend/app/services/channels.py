@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.phones import normalize_phone
+from app.core.pii import hash_value
 from app.integrations.whatsapp.cloud import WebhookBatch, WhatsAppClient, WhatsAppError
 from app.models.entities import Conversation, Customer, Message, Shipment, as_utc, utcnow
 from app.services.actions import add_timeline, is_suppressed
@@ -104,6 +105,10 @@ def template_params(shipment: Shipment) -> list[str]:
     return [values[k] for k in keys if k in values]
 
 
+def erased_id(wamid: str) -> str:
+    return "erased:" + hash_value(wamid)
+
+
 def apply_statuses(db: Session, batch: WebhookBatch) -> int:
     n = 0
     for st in batch.statuses:
@@ -149,7 +154,8 @@ async def handle_inbound(db: Session, batch: WebhookBatch, make_tms_client) -> d
     result = {"handled": 0, "duplicate": 0, "unmatched": 0}
     tenant = console_tenant(db)
     for m in batch.messages:
-        if db.scalar(select(Message.id).where(Message.external_id == m.wamid)) is not None:
+        # a copy of a signed webhook changes nothing, also after the message was erased (retention.py keeps a hash of its id)
+        if db.scalar(select(Message.id).where(Message.external_id.in_([m.wamid, erased_id(m.wamid)]))) is not None:
             result["duplicate"] += 1
             continue
         conv = find_conversation(db, tenant, m.phone) if tenant else None

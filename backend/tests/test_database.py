@@ -26,7 +26,7 @@ def test_migrations_build_the_exact_model_schema():
     with dbs.engine.connect() as c:
         diff = compare_metadata(MigrationContext.configure(c), Base.metadata)
         assert diff == [], diff
-        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
+        assert c.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
     dbs.init_db()  # idempotent on restart
 
 

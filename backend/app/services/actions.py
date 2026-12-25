@@ -23,6 +23,7 @@ from app.agents.dates import validate_reattempt
 from app.integrations.tms.client import TmsClient, TmsError, TmsNotFound, TmsUnavailable, TmsValidationError
 from app.models.entities import Action, Conversation, NdrEvent, OptOut, Shipment, Tenant, TimelineEvent, utcnow
 from app.services.ingest import phone_hash
+from app.services.staff import AI, CUSTOMER, SYSTEM, audit
 
 log = logging.getLogger("actions")
 
@@ -56,28 +57,62 @@ def apply_tms_view(shipment: Shipment, data: dict | None) -> None:
         shipment.status = data["status"]
     if "next_attempt" in data:
         shipment.next_attempt = data["next_attempt"]
-    if isinstance(data.get("address"), dict):
+    erased = shipment.erased_at is not None  # the TMS still has the customer's data; here it was erased
+    if isinstance(data.get("address"), dict) and not erased:
         shipment.address = data["address"]
     if isinstance(data.get("payment_mode"), str):
         shipment.payment_mode = data["payment_mode"]
-    if "payment_link" in data:
+    if "payment_link" in data and not erased:
         shipment.payment_link = data["payment_link"]
     if isinstance(data.get("opted_out"), bool):
         shipment.opted_out = data["opted_out"]
-    if isinstance(data.get("timeline"), list):
+    if isinstance(data.get("timeline"), list) and not erased:
         shipment.tms_timeline = data["timeline"]
     shipment.last_synced_at = utcnow()
+
+
+def confirms(action: str, payload: dict, data: Any) -> bool:
+    """Does the TMS's view of the shipment show what was asked for? A 200 alone is not proof."""
+    if not isinstance(data, dict):
+        return False
+    if action == "reattempt":
+        nxt = data.get("next_attempt") or {}
+        return data.get("status") == "REATTEMPT_SCHEDULED" and (nxt.get("date"), nxt.get("slot")) == (payload["date"], payload["slot"])
+    if action == "address_update":
+        addr = data.get("address") or {}
+
+        def norm(v) -> str:
+            return " ".join(str(v or "").split()).casefold()
+        return (norm(addr.get("pincode")), norm(addr.get("line1"))) == (norm(payload.get("pincode")), norm(payload.get("line1")))
+    if action == "prepaid":
+        return str(data.get("payment_mode") or "").upper().startswith("PREPAID")
+    if action == "rto":
+        return data.get("status") == "RTO_CONFIRMED"
+    return action == "opt_out" and data.get("opted_out") is True
 
 
 class TmsExecutor:
     """Implements agent.ToolExecutor for one conversation."""
 
     def __init__(self, db: Session, tenant: Tenant, client: TmsClient, shipment: Shipment, ndr: NdrEvent,
-                 conversation: Conversation | None, *, actor: str = "ai", opt_out_scope: str = "phone"):
+                 conversation: Conversation | None, *, actor: str = "ai", opt_out_scope: str = "phone", recovery: bool = False):
         self.db, self.tenant, self.client = db, tenant, client
         self.shipment, self.ndr, self.conv = shipment, ndr, conversation
         self.actor = actor
         self.opt_out_scope = opt_out_scope
+        self.recovery = recovery
+
+    def _recorded_demo(self) -> bool:
+        """The prepared demo set plays against a simulated TMS: nobody asked for a STOP and nothing was written."""
+        return self.conv is not None and self.conv.source == "demo"
+
+    def _audit(self, action: str, result: str, why: str = "") -> None:
+        """What the AI and the recovery job wrote, and how it ended. A person's write is recorded with their name by the route."""
+        if (self.actor == "human" and not self.recovery) or self._recorded_demo():
+            return
+        about = [f"conversation {self.conv.id} ({self.conv.source})"] if self.conv else []
+        audit(self.db, f"TMS {action}", actor=SYSTEM if self.recovery else AI, target=self.shipment.awb, result=result,
+              detail=", ".join(about + ["recovery"] * self.recovery + [why] * bool(why)))
 
     async def check_pincode(self, pincode: str) -> dict | None:
         cache_key = f"{self.client.fingerprint}:{pincode}"
@@ -125,6 +160,7 @@ class TmsExecutor:
         if guard:
             add_timeline(db, s, "ACTION_BLOCKED", conversation=self.conv, api_action=action,
                          api_result=f"blocked locally: {guard}", human=self.actor == "human")
+            self._audit(action, "blocked", guard)
             db.commit()
             return ActionOutcome(False, error_code=guard, message="blocked by business rules")
 
@@ -133,6 +169,7 @@ class TmsExecutor:
         if row and row.status == "succeeded":
             add_timeline(db, s, "DUPLICATE_SUPPRESSED", conversation=self.conv, api_action=action,
                          api_result="already written earlier; not sent again", human=self.actor == "human")
+            self._audit(action, "done", "already written, not sent again")
             db.commit()
             return ActionOutcome(True, data=row.response)
         if row is None:
@@ -165,6 +202,7 @@ class TmsExecutor:
             add_timeline(db, s, "ACTION_PENDING", conversation=self.conv, api_action=f"POST {row.type}",
                          api_result=f"TMS unavailable after retries ({exc.code}); will retry with the same key",
                          human=self.actor == "human")
+            self._audit(row.type, "pending", exc.code)
             db.commit()
             return ActionOutcome(False, error_code=exc.code, message=exc.message, transient=True)
         except (TmsValidationError, TmsNotFound, TmsError) as exc:
@@ -174,10 +212,26 @@ class TmsExecutor:
                 s.opted_out = True
             add_timeline(db, s, "ACTION_REJECTED", conversation=self.conv, api_action=f"POST {row.type}",
                          api_result=f"{exc.status} {exc.code}: {exc.message}", human=self.actor == "human")
+            self._audit(row.type, "refused", exc.code)
             db.commit()
             return ActionOutcome(False, error_code=exc.code, message=exc.message)
 
         data: dict[str, Any] = resp.data if isinstance(resp.data, dict) else {}
+        if not confirms(row.type, p, data):  # accepted, but the answer does not show the change: look at the shipment itself
+            try:
+                seen = await self.client.get_shipment(s.awb)
+            except TmsError:
+                seen = None
+            if not confirms(row.type, p, seen):
+                row.status, row.http_status = "pending", resp.status_code
+                row.error = "UNCONFIRMED: the TMS answered, but the shipment does not show the change"
+                add_timeline(db, s, "ACTION_PENDING", conversation=self.conv, api_action=f"POST {row.type}",
+                             api_result=f"{resp.status_code} without the change: not confirmed; will check again with the same key",
+                             human=self.actor == "human")
+                self._audit(row.type, "pending", "UNCONFIRMED")
+                db.commit()
+                return ActionOutcome(False, error_code="UNCONFIRMED", message=row.error, transient=True)
+            data = {**data, **seen}
         row.status, row.http_status, row.response, row.error = "succeeded", resp.status_code, data, None
         row.completed_at = utcnow()
         apply_tms_view(s, data)
@@ -187,11 +241,14 @@ class TmsExecutor:
         add_timeline(db, s, f"TMS_{row.type.upper()}", conversation=self.conv, api_action=f"POST {row.type}",
                      api_result=f"{resp.status_code} {data.get('status', 'ok')}" + (" (idempotent replay)" if resp.replayed else ""),
                      human=self.actor == "human", detail={"payload": row.payload, "idempotency_key": row.idempotency_key})
+        self._audit(row.type, "done")
         db.commit()
         return ActionOutcome(True, data=data)
 
     def _record_opt_out(self) -> None:
         s, db = self.shipment, self.db
+        if self.actor == "ai" and not s.opted_out and not self._recorded_demo():  # from now on nobody writes to this customer, whatever the TMS answers
+            audit(db, "STOP request", actor=CUSTOMER, target=s.awb, result="done", detail=f"conversation {self.conv.id} ({self.conv.source})" if self.conv else "")
         s.opted_out = True  # local suppression is immediate, whatever the TMS says
         customer_hash = phone_hash(self.tenant, s.customer.phone) if (s.customer and self.opt_out_scope == "phone") \
             else f"awb:{s.awb}"

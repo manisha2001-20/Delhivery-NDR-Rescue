@@ -477,6 +477,6 @@ def test_database_in_the_first_release_shape_is_upgraded_in_place(fake):
         conn.execute(text("DROP TABLE alembic_version"))  # as if created before migrations existed
     dbs.init_db()
     with dbs.engine.connect() as conn:
-        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0002"
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "0004"
         assert conn.execute(text("SELECT key_fingerprint FROM tenants")).scalar() == "old"
         assert conn.execute(text("SELECT COUNT(*) FROM voice_calls")).scalar() == 0

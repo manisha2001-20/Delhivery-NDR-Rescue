@@ -4,6 +4,9 @@
 **/node_modules
 **/__pycache__
 **/*.db*
+**/.env.*
+data/heldout
+docs/evidence
 frontend/dist
 eval_reports/*.json
 delivery_pack.zip

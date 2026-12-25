@@ -1,13 +1,16 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { ChevronLeft, ChevronRight, Search, X } from 'lucide-react'
-import { api } from '@/lib/api'
+import { ChevronLeft, ChevronRight, Download, Search, X } from 'lucide-react'
+import { api, apiUrl, saveCsv } from '@/lib/api'
 import type { Paged, ShipmentRow } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, ModeBadge, OutcomeBadge, PageHeader, Select, Spinner, StateBadge } from '@/components/ui'
-import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL } from '@/lib/format'
+import { OriginPill } from '@/components/data'
+import { WorkflowBadge, WorkflowCounts, WritebackBadge } from '@/components/workflow'
+import { useWorkflowSummary } from '@/lib/data'
+import { ACTION_LABEL, cn, dateTime, label, LANG_LABEL, NEXT_LABEL, ORIGIN_LABEL, REASON_LABEL, STATE_LABEL, timeAgo, WORKFLOW_LABEL } from '@/lib/format'
 
-const FILTERS = ['reason', 'language', 'state', 'status', 'brand', 'source'] as const
+const FILTERS = ['reason', 'language', 'state', 'status', 'brand', 'origin', 'workflow', 'scope', 'from', 'to'] as const
 
 export default function Shipments() {
   const [params, setParams] = useSearchParams()
@@ -21,6 +24,8 @@ export default function Shipments() {
   })
   const brands = useQuery({ queryKey: ['brands'], queryFn: () => api.get<{ name: string }[]>('/api/brands') })
 
+  const counts = useWorkflowSummary().data
+
   const set = (k: string, v: string) => {
     const p = new URLSearchParams(params)
     if (v) p.set(k, v)
@@ -32,7 +37,9 @@ export default function Shipments() {
 
   return (
     <>
-      <PageHeader title="NDR Shipments" subtitle="Failed deliveries from the TMS, with the conversation state for each. Customer details are masked." />
+      <PageHeader title="NDR Shipments" subtitle="Failed deliveries from the TMS, one row per NDR event. A conversation starts only when the agent makes contact; demo conversations are simulated. Customer details are masked."
+        actions={<a href={apiUrl('/api/reports/shipments.csv', { ...filters, search: params.get('search') || '' })} onClick={saveCsv} download className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium text-ink hover:bg-canvas"><Download className="size-4" aria-hidden />Export CSV</a>} />
+      {counts && <WorkflowCounts data={counts} active={params.toString()} />}
       <Card>
         <div className="flex flex-wrap items-center gap-2 border-b border-line p-3">
           <form className="relative min-w-56 flex-1" onSubmit={(e) => { e.preventDefault(); set('search', search.trim()) }}>
@@ -51,6 +58,16 @@ export default function Shipments() {
             <option value="">All states</option>
             {Object.entries(STATE_LABEL).filter(([k]) => !['NEW', 'CONTACTED', 'PROCESSING_ACTION'].includes(k)).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </Select>
+          <Select value={filters.workflow} onChange={(e) => set('workflow', e.target.value)} aria-label="Workflow status">
+            <option value="">Any workflow status</option>
+            {Object.entries(WORKFLOW_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </Select>
+          <Select value={filters.scope} onChange={(e) => set('scope', e.target.value)} aria-label="Conversation source">
+            <option value="">All: demo, evaluation, operational</option>
+            <option value="operational">Operational only</option>
+            <option value="simulation">Demo (simulated) only</option>
+            <option value="evaluation">Evaluation only</option>
+          </Select>
           <Select value={filters.brand} onChange={(e) => set('brand', e.target.value)} aria-label="Brand">
             <option value="">All brands</option>
             {brands.data?.map((b) => <option key={b.name} value={b.name}>{b.name}</option>)}
@@ -59,6 +76,15 @@ export default function Shipments() {
             <option value="">Any TMS status</option>
             {['NDR', 'REATTEMPT_SCHEDULED', 'RTO_CONFIRMED'].map((s) => <option key={s} value={s}>{label({}, s)}</option>)}
           </Select>
+          <Select value={filters.origin} onChange={(e) => set('origin', e.target.value)} aria-label="Record source">
+            <option value="">All record sources</option>
+            {Object.entries(ORIGIN_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </Select>
+          {(['from', 'to'] as const).map((k) => (
+            <label key={k} className="flex items-center gap-1.5 text-xs text-ink-2">Failed {k}
+              <Input type="date" className="w-36" value={filters[k]} onChange={(e) => set(k, e.target.value)} />
+            </label>
+          ))}
           {params.toString() && params.toString() !== `page=${page}` && (
             <Button size="sm" variant="ghost" onClick={() => { setSearch(''); setParams(new URLSearchParams()) }}><X className="size-3.5" />Clear filters</Button>
           )}
@@ -69,26 +95,28 @@ export default function Shipments() {
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="sticky top-0 z-10 bg-white text-left text-xs text-ink-3">
-                <tr>{['AWB', 'Brand', 'Customer', 'Reason', 'Attempted', 'Lang', 'COD', 'TMS status', 'Conversation', 'Outcome'].map((h, i) => <th key={h} scope="col" className={cn('px-4 py-2.5 font-medium whitespace-nowrap', [1, 2, 4, 5, 6, 7].includes(i) && 'hidden lg:table-cell')}>{h}</th>)}</tr>
+                <tr>{['AWB', 'Source', 'Customer', 'NDR reason', 'Eligible', 'Workflow', 'Conversation', 'TMS write-back'].map((h, i) => <th key={h} scope="col" className={cn('px-3 py-2.5 font-medium whitespace-nowrap', [1, 2, 4].includes(i) && 'hidden lg:table-cell')}>{h}</th>)}</tr>
               </thead>
               <tbody>
                 {q.data.items.map((s) => (
-                  <tr key={s.awb + s.ndr_id} className="border-t border-line hover:bg-canvas">
-                    <td className="px-4 py-2.5 font-medium whitespace-nowrap"><Link to={`/shipments/${s.awb}`} className="text-brand-700 hover:underline">{s.awb}</Link></td>
-                    <td className="hidden lg:table-cell px-4 py-2.5">{s.brand}</td>
-                    <td className="hidden lg:table-cell px-4 py-2.5 whitespace-nowrap text-ink-2">{s.customer}{s.city && <span className="text-ink-3"> · {s.city}</span>}</td>
-                    <td className="px-4 py-2.5 whitespace-nowrap" title={s.courier_remark}>{label(REASON_LABEL, s.reason_code)}<span className="text-ink-3"> #{s.attempt_no}</span></td>
-                    <td className="hidden lg:table-cell px-4 py-2.5 whitespace-nowrap text-ink-2">{dateTime(s.attempted_at)}</td>
-                    <td className="hidden lg:table-cell px-4 py-2.5">{label(LANG_LABEL, s.language)}</td>
-                    <td className="hidden lg:table-cell px-4 py-2.5 tabular-nums">{s.payment_mode === 'COD' ? `₹${s.cod_amount}` : 'Prepaid'}</td>
-                    <td className="hidden lg:table-cell px-4 py-2.5 text-xs whitespace-nowrap text-ink-2">{label({}, s.shipment_status)}</td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex items-center gap-1.5">
+                  <tr key={s.awb + s.ndr_id} className="border-t border-line align-top hover:bg-canvas">
+                    <td className="px-3 py-2.5 font-medium whitespace-nowrap"><Link to={`/shipments/${s.awb}`} className="text-brand-700 hover:underline">{s.awb}</Link><Sub><span className="font-normal">{s.brand}</span></Sub></td>
+                    <td className="hidden px-3 py-2.5 lg:table-cell"><OriginPill origin={s.origin} /></td>
+                    <td className="hidden px-3 py-2.5 lg:table-cell"><span className="whitespace-nowrap">{s.customer}</span><Sub>{[s.city, label(LANG_LABEL, s.language)].filter(Boolean).join(' · ')}</Sub></td>
+                    <td className="px-3 py-2.5" title={s.courier_remark}><span className="whitespace-nowrap">{label(REASON_LABEL, s.reason_code)}<span className="text-ink-3"> #{s.attempt_no}</span></span><Sub>{dateTime(s.attempted_at)}</Sub></td>
+                    <td className="hidden px-3 py-2.5 tabular-nums lg:table-cell"><span>{s.eligible === undefined ? '—' : s.eligible ? 'Yes' : 'No'}</span><Sub>{s.payment_mode === 'COD' ? <>COD <span>{`₹${s.cod_amount}`}</span></> : 'Prepaid'}</Sub></td>
+                    <td className="px-3 py-2.5"><WorkflowBadge status={s.workflow} />{s.next_action && s.next_action !== 'none' && <Sub>Next: {label(NEXT_LABEL, s.next_action)}</Sub>}</td>
+                    <td className="px-3 py-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {s.conversation_id ? <Link to={`/conversations/${s.conversation_id}`}><StateBadge state={s.state} /></Link> : <StateBadge state={s.state} />}
                         <ModeBadge mode={s.state === 'HUMAN_HANDOFF' ? 'human' : s.mode} />
+                        {s.outcome && <OutcomeBadge outcome={s.outcome} />}
                       </div>
+                      {s.customer_message && <Quote who="Customer" text={s.customer_message.text} />}
+                      {s.agent_message && <Quote who={s.agent_message.sender === 'human' ? 'Desk' : 'Agent'} text={s.agent_message.text} />}
+                      {s.latest_action && <Sub>{label(ACTION_LABEL, s.latest_action.kind)} · {timeAgo(s.latest_action.at)}</Sub>}
                     </td>
-                    <td className="px-4 py-2.5"><OutcomeBadge outcome={s.outcome} /></td>
+                    <td className="px-3 py-2.5"><WritebackBadge write={s.writeback} /><Sub>TMS: {label({}, s.shipment_status)}</Sub></td>
                   </tr>
                 ))}
               </tbody>
@@ -97,7 +125,7 @@ export default function Shipments() {
         )}
         {q.data && q.data.total > 0 && (
           <div className="flex items-center justify-between border-t border-line px-4 py-2.5 text-xs text-ink-2">
-            <span>{q.data.total.toLocaleString('en-IN')} shipments · page {page} of {pages}</span>
+            <span>{((page - 1) * q.data.page_size + 1).toLocaleString('en-IN')}–{Math.min(page * q.data.page_size, q.data.total).toLocaleString('en-IN')} of {q.data.total.toLocaleString('en-IN')} shipments · page {page} of {pages}</span>
             <div className="flex gap-1">
               <Button size="sm" disabled={page <= 1} onClick={() => set('page', String(page - 1))} aria-label="Previous page"><ChevronLeft className="size-3.5" /></Button>
               <Button size="sm" disabled={page >= pages} onClick={() => set('page', String(page + 1))} aria-label="Next page"><ChevronRight className="size-3.5" /></Button>
@@ -107,4 +135,12 @@ export default function Shipments() {
       </Card>
     </>
   )
+}
+
+function Quote({ who, text }: { who: string; text: string }) {
+  return <div className="mt-0.5 max-w-[210px] truncate text-xs text-ink-2" title={text}><span className="font-medium">{who}:</span> {text}</div>
+}
+
+function Sub({ children }: { children: ReactNode }) {
+  return <div className="mt-0.5 text-xs text-ink-2">{children}</div>
 }

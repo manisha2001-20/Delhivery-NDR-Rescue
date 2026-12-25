@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
-import { Activity, BarChart3, Bot, Building2, LayoutDashboard, Lock, Menu, MessagesSquare, Package, ScrollText, Search, Settings, ShieldCheck, X } from 'lucide-react'
-import { api, opsToken } from '@/lib/api'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Activity, BarChart3, Bot, Building2, LayoutDashboard, Lock, Menu, MessageCircle, MessagesSquare, Package, ScrollText, Search, Settings, ShieldCheck, Users, X } from 'lucide-react'
+import { api, can, opsToken, session } from '@/lib/api'
+import { useSession } from '@/lib/session'
+import type { AppConfig } from '@/types'
+import { SignIn } from '@/components/signin'
+import { Card } from '@/components/ui'
 import { cn } from '@/lib/format'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 
@@ -10,10 +14,12 @@ const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/shipments', label: 'NDR Shipments', icon: Package },
   { to: '/conversations', label: 'Conversations', icon: MessagesSquare },
+  { to: '/chat', label: 'Customer Chat', icon: MessageCircle },
   { to: '/agent', label: 'AI Agent', icon: Bot },
   { to: '/analytics', label: 'Analytics', icon: BarChart3 },
   { to: '/brands', label: 'Brand Settings', icon: Building2 },
   { to: '/logs', label: 'System Logs', icon: ScrollText },
+  { to: '/team', label: 'Team & Audit', icon: Users },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]
 
@@ -23,7 +29,19 @@ export default function AppLayout() {
   const health = useQuery({ queryKey: ['health'], queryFn: () => api.get<Health>('/api/health'), refetchInterval: 30_000 })
   const [open, setOpen] = useState(false)
   const loc = useLocation()
-  const hasToken = !!opsToken.get()
+  const me = useSession()
+  const qc = useQueryClient()
+  const cfg = useQuery({ queryKey: ['config'], queryFn: () => api.get<AppConfig>('/api/config') })
+  const hasToken = !!me || !!opsToken.get()
+  const visitor = !can('read')
+  const view = cfg.data?.public_view
+
+  // signed out, here, in another tab or by the server: what was loaded for this person must not stay on the screen
+  useEffect(() => { if (!me) void qc.resetQueries({ predicate: (q) => q.queryKey[0] !== 'config' && q.state.data !== undefined }) }, [me, qc])
+  useEffect(() => {
+    const t = setInterval(() => { if (me && !session.get()) session.set(null) }, 15_000)
+    return () => clearInterval(t)
+  }, [me])
   const current = NAV.find((n) => (n.end ? loc.pathname === n.to : loc.pathname.startsWith(n.to)))
 
   useEffect(() => { document.title = `${current?.label ?? 'NDR Rescue'} · NDR Rescue` }, [current])
@@ -52,14 +70,21 @@ export default function AppLayout() {
             <NavLink to="/settings" className={cn('hidden items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs sm:inline-flex',
               hasToken ? 'border-good/30 bg-good/10 text-[#006c10]' : 'border-line bg-canvas text-ink-2')}>
               {hasToken ? <ShieldCheck className="size-3.5" /> : <Lock className="size-3.5" />}
-              {hasToken ? 'Desk access' : 'Read-only · PII masked'}
+              {me ? `${me.staff.name} · ${me.staff.role}` : hasToken ? 'Desk access' : 'Read-only · PII masked'}
             </NavLink>
           </div>
         </header>
         <main id="main" className="min-h-0 flex-1 overflow-auto scroll-thin" tabIndex={-1}>
           <div className="mx-auto max-w-[1400px] px-4 py-5 md:px-8 md:py-6 animate-in">
+            {visitor && view === 'demo' && (
+              <p role="note" className="mb-4 rounded-xl border border-warning/40 bg-warning/10 px-4 py-2.5 text-sm text-[#5c3d00]">
+                <b>Public demo view.</b> Records of the TMS test sandbox, customer details masked. Conversations with customers, system logs and every action need a <NavLink to="/settings" className="font-medium underline">sign-in</NavLink>.
+              </p>
+            )}
             <ErrorBoundary key={loc.pathname}>
-              <Outlet />
+              {(visitor && view === 'off') || me?.staff.must_change_password
+                ? <Card className="mx-auto mt-10 max-w-md" title={me ? 'Choose your own password' : 'Sign in'} subtitle={me ? undefined : 'This console is for the NDR desk.'}><SignIn /></Card>
+                : <Outlet />}
             </ErrorBoundary>
           </div>
         </main>
@@ -79,7 +104,7 @@ function Sidebar({ health, error, hasToken, onNavigate }: { health?: Health; err
         </div>
       </div>
       <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-2" aria-label="Main">
-        {NAV.map(({ to, label, icon: Icon, end }) => (
+        {NAV.filter((n) => !['/team', '/logs'].includes(n.to) || can('supervise')).map(({ to, label, icon: Icon, end }) => (
           <NavLink key={to} to={to} end={end} onClick={onNavigate}
             className={({ isActive }) => cn('flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors',
               isActive ? 'bg-brand-50 font-medium text-brand-700' : 'text-ink-2 hover:bg-canvas hover:text-ink')}>

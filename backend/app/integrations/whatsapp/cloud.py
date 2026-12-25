@@ -20,6 +20,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.core.pii import mask_phone
+from app.core.security import same_secret
 
 log = logging.getLogger("whatsapp")
 
@@ -38,7 +39,7 @@ def verify_signature(raw_body: bytes, header: str | None, app_secret: str) -> bo
     if not header or not header.startswith("sha256=") or not app_secret:
         return False
     expected = hmac.new(app_secret.encode(), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(header[len("sha256="):], expected)
+    return same_secret(header[len("sha256="):], expected)
 
 
 @dataclass

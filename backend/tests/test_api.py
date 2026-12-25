@@ -113,10 +113,10 @@ def test_dashboard_metrics(api, fake):
         eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
         for t in turns:
             api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": t}]})
-    m = api.get("/api/metrics/overview").json()
+    m = api.get("/api/metrics/overview", params={"scope": "evaluation"}).json()  # evaluation runs: never in the figures without a scope
     assert m["conversations"] == 3 and m["contacted"] == 3 and m["rescued"] == 1 and m["rto_confirmed"] == 1
     assert m["opted_out"] == 1 and m["rescue_rate"] == 33.3 and m["median_minutes_to_resolve"] is not None
-    b = api.get("/api/metrics/breakdowns").json()
+    b = api.get("/api/metrics/breakdowns", params={"scope": "evaluation"}).json()
     assert sum(b["outcomes"].values()) == 3 and b["actions"]["reattempt:succeeded"] == 1
 
 
@@ -160,8 +160,8 @@ def test_health_and_logs(api, fake):
     assert api.get("/api/health").json()["status"] == "ok"
     ndr = first(fake, "COD_NOT_READY")
     api.post("/api/eval/conversations", json={"awb": ndr["awb"], "tms_api_key": "tms_fake_key"})
-    logs = api.get("/api/logs").json()
-    assert logs and all("Bearer" not in str(x) and "tms_fake_key" not in str(x) for x in logs)
+    logs = api.get("/api/logs", headers=OPS).json()
+    assert isinstance(logs, list) and logs and all("Bearer" not in str(x) and "tms_fake_key" not in str(x) for x in logs)
 
 
 def test_eval_reply_carries_structured_decision(api, fake):

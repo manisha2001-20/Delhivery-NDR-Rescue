@@ -12,7 +12,6 @@ Twilio, the TMS) whose deliveries must not be dropped. Counters are per process,
 """
 from __future__ import annotations
 
-import hmac
 import math
 import re
 import time
@@ -23,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from app.core.config import get_settings
-from app.core.security import client_id
+from app.core.security import AUTH_LIMITER, client_id, same_secret
 
 WINDOW = 60.0
 EXEMPT_PREFIXES = ("/api/health", "/api/whatsapp/", "/api/voice/", "/api/webhooks/")
@@ -58,8 +57,14 @@ LIMITER = SlidingWindow()
 
 def _has_desk_token(request: Request) -> bool:
     token = (request.headers.get("x-ops-token") or "").strip()
-    right = get_settings().ops_token
-    return bool(token) and bool(right) and hmac.compare_digest(token.encode(), right.encode())
+    # a locked-out client gets no answer here either: "limited or not" would tell it when a guess is right
+    if AUTH_LIMITER.blocked(client_id(request)):
+        return False
+    kind, _, session = (request.headers.get("authorization") or "").partition(" ")
+    if kind.lower() == "bearer" and session:
+        from app.services.staff import recently_valid
+        return recently_valid(session.strip())
+    return get_settings().legacy_desk_token and same_secret(token, get_settings().ops_token)
 
 
 class RateLimit(BaseHTTPMiddleware):
@@ -80,6 +85,8 @@ class RateLimit(BaseHTTPMiddleware):
             return await call_next(request)
         wait = LIMITER.hit(f"{bucket}:{client_id(request)}", limit)
         if wait:
+            if (request.headers.get("x-ops-token") or "").strip():  # a wrong token: counts towards the lockout as elsewhere
+                AUTH_LIMITER.fail(client_id(request))
             secs = max(1, math.ceil(wait))
             return JSONResponse({"detail": f"Too many requests; try again in {secs} s"}, status_code=429,
                                 headers={"Retry-After": str(secs)})

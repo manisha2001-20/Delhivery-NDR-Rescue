@@ -179,7 +179,7 @@ def test_dashboard_figures_match_an_independent_count(fake, pinned_today):
             eid, cid = cid, cid.split(".")[0]  # the evaluation API hands out a signed id; the database uses the plain one
             for msgs in ([[]] * 2 if not s["customer_turns"] else [[t] for t in s["customer_turns"]]):
                 api.post(f"/api/eval/conversations/{eid}/messages", json={"messages": [{"text": t} for t in msgs]})
-        m = api.get("/api/metrics/overview").json()
+        m = api.get("/api/metrics/overview", params={"scope": "evaluation"}).json()
         unauth = api.post("/api/conversations/x/takeover")
     db = SessionLocal()
     convs = db.scalars(select(Conversation)).all()

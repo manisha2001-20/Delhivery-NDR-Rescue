@@ -7,7 +7,7 @@ const axe = readFileSync('node_modules/axe-core/axe.min.js', 'utf8')
 const api = async (p) => (await (await fetch(API + p)).json())
 const conv = (await api('/api/conversations?page_size=1')).items[0].id
 const awb = (await api('/api/shipments?page_size=1')).items[0].awb
-const ROUTES = ['/', '/shipments', `/shipments/${awb}`, '/conversations', `/conversations/${conv}`, '/agent', '/analytics', '/brands', '/logs', '/settings']
+const ROUTES = ['/', '/shipments', `/shipments/${awb}`, '/chat', `/chat?awb=${awb}`, '/conversations', `/conversations/${conv}`, '/agent', '/analytics', '/brands', '/logs', '/settings']
 const browser = await chromium.launch({ channel: process.env.BROWSER || 'msedge', headless: true })  // msedge | chrome
 const found = new Map()
 for (const [vpName, vp] of [['desktop', { width: 1440, height: 900 }], ['phone', { width: 390, height: 844 }]]) {
@@ -15,7 +15,7 @@ for (const [vpName, vp] of [['desktop', { width: 1440, height: 900 }], ['phone',
   const p = await ctx.newPage()
   for (const r of ROUTES) {
     await p.goto(BASE + r, { waitUntil: 'networkidle' }); await p.waitForTimeout(500)
-    await p.addScriptTag({ content: axe })
+    await p.evaluate(axe)  // not a script tag: the console's content security policy refuses those
     const res = await p.evaluate(async () => await window.axe.run(document, { runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'] } }))
     for (const v of res.violations) {
       const k = `${v.impact} | ${v.id} | ${v.help}`

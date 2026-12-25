@@ -52,6 +52,12 @@ def phone_hash(tenant: Tenant, phone: str) -> str:
 def upsert_ndr(db: Session, tenant: Tenant, raw: dict, source: str = "poll") -> tuple[Shipment, NdrEvent, bool]:
     """Returns (shipment, ndr_event, created). Safe to call repeatedly with the same record."""
     validate_ndr(raw)
+    known = db.scalar(select(NdrEvent).where(NdrEvent.tenant_id == tenant.id, NdrEvent.ndr_id == raw["ndr_id"]))
+    if known is not None and known.shipment.erased_at is not None:  # the TMS still has the customer; we erased them
+        if source != "webhook" and raw.get("status"):
+            known.tms_status = raw["status"]
+        db.commit()
+        return known.shipment, known, False
     brand = get_brand(db, raw["brand"])
     cust_raw = raw["customer"]
     ph = phone_hash(tenant, cust_raw.get("phone", ""))
@@ -70,9 +76,12 @@ def upsert_ndr(db: Session, tenant: Tenant, raw: dict, source: str = "poll") -> 
                             items=list(raw.get("items") or []), last_synced_at=utcnow())
         db.add(shipment)
         db.flush()
+    elif shipment.erased_at is not None:  # a new failed delivery of an erased case: the customer is needed again
+        shipment.customer_id, shipment.address, shipment.erased_at = customer.id, dict(raw["address"]), None
     # sandbox-created NDRs reuse one phone, so the customer row may be shared: keep the
     # per-shipment name/language on the NDR event detail instead of overwriting the customer
-    ev = db.scalar(select(NdrEvent).where(NdrEvent.tenant_id == tenant.id, NdrEvent.ndr_id == raw["ndr_id"]))
+    # The webhook announces new NDRs. A copy of an old announcement must not open a closed one again: the poll has the status.
+    ev = known
     created = ev is None
     if created:
         ev = NdrEvent(tenant_id=tenant.id, ndr_id=raw["ndr_id"], shipment_id=shipment.id,
@@ -82,7 +91,7 @@ def upsert_ndr(db: Session, tenant: Tenant, raw: dict, source: str = "poll") -> 
                       customer_name=cust_raw.get("name", ""), preferred_language=cust_raw.get("preferred_language"))
         db.add(ev)
         db.flush()
-    elif raw.get("status") and ev.tms_status != raw["status"]:
+    elif source != "webhook" and raw.get("status") and ev.tms_status != raw["status"]:
         ev.tms_status = raw["status"]
     db.commit()
     return shipment, ev, created

@@ -11,8 +11,9 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.database.session import SessionLocal
 from app.integrations.tms.client import TmsError
-from app.models.entities import Conversation, Tenant, as_utc, utcnow
+from app.models.entities import Conversation, NdrEvent, Tenant, as_utc, utcnow
 from app.services import conversations as convs
+from app.services.actions import apply_tms_view
 from app.services.ingest import InvalidNdr, upsert_ndr
 from app.services.tenants import console_tenant, make_client, tenant_api_key
 
@@ -20,6 +21,30 @@ log = logging.getLogger("jobs")
 
 sync_state: dict = {"running": False, "last_started": None, "last_finished": None, "last_result": None,
                     "last_error": None}
+
+
+CLOSED_PER_RUN = 20  # each new closed NDR costs one lookup of the 30 requests a minute; the rest follows in the next run
+
+
+async def _import_closed(db, tenant, client, max_pages: int) -> int:
+    """NDRs that were closed before we ever saw them (by another system, or between two runs) are missing from the open
+    feed. They are imported with their final status, so that the console holds every NDR; nobody is contacted for them."""
+    new = 0
+    async for raw in client.iter_ndr(status="closed", per_page=50, max_pages=max_pages):
+        raw = {**raw, "status": "closed"}
+        known = db.scalar(select(NdrEvent.id).where(NdrEvent.tenant_id == tenant.id, NdrEvent.ndr_id == raw.get("ndr_id")))
+        if known is None and new >= CLOSED_PER_RUN:
+            continue
+        try:
+            view = await client.get_shipment(raw["awb"]) if known is None else None
+            shipment, _, is_new = upsert_ndr(db, tenant, raw, source="poll")
+        except (InvalidNdr, KeyError):
+            continue
+        if view is not None:
+            apply_tms_view(shipment, view)
+            db.commit()
+        new += int(is_new)
+    return new
 
 
 async def sync_ndrs(*, contact_new: bool | None = None, max_pages: int = 1000) -> dict:
@@ -31,6 +56,7 @@ async def sync_ndrs(*, contact_new: bool | None = None, max_pages: int = 1000) -
     sync_state.update(running=True, last_started=utcnow().isoformat(), last_error=None)
     seen = created = contacted = invalid = 0
     db = SessionLocal()
+    tenant = None
     try:
         tenant = console_tenant(db)
         if tenant is None:
@@ -49,11 +75,13 @@ async def sync_ndrs(*, contact_new: bool | None = None, max_pages: int = 1000) -
                                                    check_shipment=False,
                                                    channel="whatsapp" if s.whatsapp_enabled else "web")
                     contacted += 1
-        result = {"seen": seen, "new_ndrs": created, "contacted": contacted, "invalid": invalid}
+            closed = await _import_closed(db, tenant, client, max_pages)
+        result = {"seen": seen, "new_ndrs": created, "contacted": contacted, "invalid": invalid, "closed_imported": closed}
         sync_state["last_result"] = result
         return result
     except (TmsError, RuntimeError) as exc:
-        sync_state["last_error"] = str(exc)
+        # the console shows the kind of error; the text may name a host or quote a record and stays in the server's log
+        sync_state["last_error"] = str(exc) if tenant is None else getattr(exc, "code", "") or type(exc).__name__
         log.warning("NDR sync failed: %s", exc)
         return {"error": str(exc), "seen": seen, "new_ndrs": created, "contacted": contacted}
     finally:
@@ -70,7 +98,7 @@ async def follow_up_silent_customers() -> int:
     try:
         waiting = db.scalars(select(Conversation).where(
             Conversation.mode == "ai", Conversation.state.in_(list(convs.ACTIVE_STATES)),
-            Conversation.source != "eval")).all()
+            Conversation.source.not_in(["eval", "demo"]))).all()
         for conv in waiting:
             last_agent = as_utc(conv.last_agent_at)
             last_customer = as_utc(conv.last_customer_at)
@@ -100,7 +128,8 @@ async def refresh_reattempt_outcomes(limit: int = 10) -> int:
     try:
         booked = select(Action.shipment_id).where(Action.type == "reattempt", Action.status == "succeeded")
         rows = db.execute(select(Shipment, Tenant).join(Tenant, Tenant.id == Shipment.tenant_id)
-                          .where(Shipment.id.in_(booked), Shipment.status.not_in(["DELIVERED", "RTO_CONFIRMED"]))
+                          .where(Shipment.id.in_(booked), Shipment.status.not_in(["DELIVERED", "RTO_CONFIRMED"]),
+                                 Tenant.label != "demo")
                           .order_by(Shipment.last_synced_at.is_(None).desc(), Shipment.last_synced_at)
                           .limit(limit)).all()
         for ship, tenant in rows:
@@ -146,9 +175,20 @@ async def retry_voice_calls() -> int:
         db.close()
 
 
+def run_retention() -> dict | None:
+    """Erases customer data past RETENTION_DAYS (off by default); see services/retention.py."""
+    from app.services import retention, staff
+
+    db = SessionLocal()
+    try:
+        return retention.run(db, apply=True, actor=staff.SYSTEM)
+    finally:
+        db.close()
+
+
 async def scheduler(stop: asyncio.Event) -> None:
     s = get_settings()
-    last_sync = 0.0
+    last_sync = last_retention = 0.0
     loop = asyncio.get_running_loop()
     while not stop.is_set():
         try:
@@ -163,6 +203,9 @@ async def scheduler(stop: asyncio.Event) -> None:
                 await flush_whatsapp()
             if s.voice_provider != "none":
                 await retry_voice_calls()
+            if s.retention_days and (not last_retention or loop.time() - last_retention >= 86_400):
+                last_retention = loop.time()
+                log.info("retention: %s", await asyncio.to_thread(run_retention))
         except Exception:
             log.exception("background job failed")
         try:

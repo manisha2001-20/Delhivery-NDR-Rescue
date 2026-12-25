@@ -9,7 +9,7 @@ import time
 from collections import defaultdict, deque
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import Header, HTTPException, Request, status
+from fastapi import HTTPException, Request, status
 
 from app.core.config import get_settings
 
@@ -17,6 +17,11 @@ from app.core.config import get_settings
 def _fernet() -> Fernet:
     key = hashlib.sha256(get_settings().secret_key.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(key))
+
+
+def same_secret(given: str | None, right: str | None) -> bool:
+    """Constant-time, on bytes: compare_digest raises on a non-ASCII str, which a caller could use to cause a 500."""
+    return bool(given) and bool(right) and hmac.compare_digest(given.encode("utf-8", "replace"), right.encode("utf-8", "replace"))
 
 
 def encrypt_secret(value: str) -> str:
@@ -54,6 +59,9 @@ class FailedAuthLimiter:
 
     def fail(self, client: str) -> None:
         self._recent(client).append(time.monotonic())
+        if len(self.failures) > 1000:  # forget clients whose window has passed, so many addresses cannot grow memory
+            for c in [c for c in self.failures if not self._recent(c)]:
+                del self.failures[c]
 
 
 AUTH_LIMITER = FailedAuthLimiter()
@@ -106,11 +114,3 @@ def client_id(request: Request) -> str:
         if len(chain) >= hops:
             return _address(chain[-hops]) or chain[-hops]
     return request.client.host if request.client else "unknown"
-
-
-def require_ops_token(request: Request, x_ops_token: str | None = Header(default=None)) -> str:
-    """Every mutating console endpoint (takeover, operator messages, manual actions,
-    brand edits, sync) needs the ops token. Read-only views are PII-masked instead."""
-    if not check_ops_token(x_ops_token, client_id(request)):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Ops token required")
-    return x_ops_token or ""

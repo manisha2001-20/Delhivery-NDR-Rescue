@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, AlertTriangle, ArrowLeft, Bot, BrainCircuit, Check, CheckCheck, Clock, Hand, Lock, MessageCircle, PhoneCall, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle, AlertTriangle, ArrowLeft, Bot, BrainCircuit, Check, CheckCheck, ChevronLeft, ChevronRight, Clock, Hand, Lock, MessageCircle, PhoneCall, Play, Search, Send, UserRound, Wrench } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, opsToken } from '@/lib/api'
-import type { AppConfig, ChatMessage, ConversationDetail, ConversationSummary, Paged, VoiceCallRow } from '@/types'
+import { api, can } from '@/lib/api'
+import type { AppConfig, ChatMessage, ConversationDetail, ConversationSummary, Paged, VoiceCallRow, Scope } from '@/types'
 import { Button, Card, Empty, ErrorBox, Input, ModeBadge, OutcomeBadge, Pill, Select, Spinner, StateBadge } from '@/components/ui'
 import { Timeline } from '@/components/Timeline'
-import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, STATE_LABEL, timeAgo } from '@/lib/format'
+import { WritebackBadge } from '@/components/workflow'
+import { useDataSummary } from '@/lib/data'
+import { cn, dateTime, label, LANG_LABEL, REASON_LABEL, SCOPE_LABEL, SOURCE_LABEL, STATE_LABEL, timeAgo } from '@/lib/format'
 
 export default function Conversations() {
   const { id } = useParams()
@@ -17,11 +19,20 @@ export default function Conversations() {
   const group = params.get('group') || (params.get('attention') === '1' ? 'escalated' : '')
   const state = params.get('state') || ''
   const channel = params.get('channel') || ''
+  const scope = (params.get('scope') || 'operational') as Scope
+  const kinds = useDataSummary().data?.conversations
+  // set by the Overview tiles, so the inbox shows the conversations that were counted there
+  const passed = { brand: params.get('brand') || '', language: params.get('language') || '', days: params.get('days') || '' }
+  const view = JSON.stringify([group, state, channel, scope, passed, search])
+  const [paging, setPaging] = useState({ view, page: 1 })
+  const page = paging.view === view ? paging.page : 1  // another filter starts at the first page
   const list = useQuery({
-    queryKey: ['conversations', group, state, channel, search],
-    queryFn: () => api.get<Paged<ConversationSummary>>('/api/conversations', { group, state, channel, search, page_size: 100 }),
+    queryKey: ['conversations', view, page],
+    queryFn: () => api.get<Paged<ConversationSummary>>('/api/conversations', { group, state, channel, scope, ...passed, search, page, page_size: 50 }),
     refetchInterval: 10_000,
+    placeholderData: keepPreviousData,
   })
+  const pages = list.data ? Math.max(1, Math.ceil(list.data.total / list.data.page_size)) : 1
   const setParam = (k: string, v: string) => {
     const p = new URLSearchParams(params)
     p.delete('attention')
@@ -42,6 +53,13 @@ export default function Conversations() {
             <Search className="absolute top-2.5 left-3 size-4 text-ink-3" />
             <Input className="pl-9" placeholder="AWB" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search by AWB" />
           </div>
+          <div className="flex rounded-lg border border-line p-0.5 text-xs" role="group" aria-label="Kind of conversation">
+            {(['operational', 'simulation', 'evaluation', 'demo'] as const).filter((k) => k !== 'demo' || kinds?.demo || scope === 'demo').map((k) => (
+              <button key={k} aria-pressed={scope === k} onClick={() => setParam('scope', k === 'operational' ? '' : k)}
+                className={cn('min-w-0 flex-auto rounded-md px-1.5 py-1.5 font-medium whitespace-nowrap', scope === k ? 'bg-brand-700 text-white' : 'text-ink-2 hover:bg-canvas hover:text-ink')}>{k === 'simulation' ? 'Demo' : k === 'demo' ? 'Prepared' : SCOPE_LABEL[k]}{kinds && ` ${(kinds[k] ?? 0).toLocaleString('en-IN')}`}</button>
+            ))}
+          </div>
+          {scope === 'simulation' && <p className="text-xs text-ink-2" role="note">Simulated customers. Nobody was messaged.</p>}
           <div className="grid grid-cols-4 rounded-lg bg-canvas p-0.5 text-xs" role="tablist" aria-label="Status">
             {[['', 'All'], ['pending', 'Pending'], ['escalated', 'Escalated'], ['resolved', 'Resolved']].map(([k, l]) => (
               <button key={k} role="tab" aria-selected={group === k} onClick={() => setParam('group', k)}
@@ -59,10 +77,20 @@ export default function Conversations() {
               {['WAITING_FOR_CUSTOMER', 'COLLECTING_SLOT', 'COLLECTING_ADDRESS', 'VALIDATING_PINCODE', 'AWAITING_CONFIRMATION', 'RESOLVED', 'RTO_CONFIRMED', 'HUMAN_HANDOFF', 'OPTED_OUT', 'CLOSED'].map((s) => <option key={s} value={s}>{label({}, s)}</option>)}
             </Select>
           </div>
+          {Object.values(passed).some(Boolean) && (
+            <button className="text-xs font-medium text-brand-700 hover:underline" onClick={() => { const p = new URLSearchParams(params); for (const k of ['brand', 'language', 'days']) p.delete(k); setParams(p) }}>
+              Also filtered by {[passed.brand, passed.language && label(LANG_LABEL, passed.language), passed.days && `last ${passed.days} days`].filter(Boolean).join(', ')}: clear
+            </button>
+          )}
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto scroll-thin" tabIndex={0} role="region" aria-label="Conversation list">
           {list.isError ? <ErrorBox error={list.error} /> : !list.data ? <Spinner /> : !list.data.items.length ? (
-            <Empty title="No conversations" hint="Start one from a shipment, or create a sandbox NDR in Settings." />
+            scope === 'operational' && !!kinds && !kinds.operational ? (
+              <>
+              <Empty title="No customer has been contacted yet" hint={`NDRs are imported without messaging anyone.${kinds.evaluation ? ` The ${kinds.evaluation.toLocaleString('en-IN')} test conversations are under Evaluation.` : kinds.simulation ? '' : ' Start a conversation from a shipment.'}`} />
+              {!!kinds.simulation && <div className="px-4 pb-6 text-center"><Button size="sm" variant="primary" onClick={() => setParam('scope', 'simulation')}>Show the {kinds.simulation.toLocaleString('en-IN')} simulated demo conversations</Button></div>}
+              </>
+            ) : <Empty title="No conversations" hint="Start one from a shipment, or create a sandbox NDR in Settings." />
           ) : (
             <ul>
               {list.data.items.map((c) => (
@@ -79,6 +107,7 @@ export default function Conversations() {
                       <StateBadge state={c.state} />
                       {c.mode === 'human' && <ModeBadge mode="human" />}
                       {c.channel === 'whatsapp' && <Pill className="border-[#25d366]/40 bg-[#25d366]/10 text-[#0b6b35]"><MessageCircle className="size-3" />WhatsApp</Pill>}
+                      {!['live', 'whatsapp'].includes(c.source) && <Pill className="border-line bg-canvas text-ink-2">{label(SOURCE_LABEL, c.source)}</Pill>}
                     </div>
                     {c.status_group === 'escalated' && <div className="mt-1 flex items-center gap-1 text-[11px] text-[#7a5200]"><AlertTriangle className="size-3" aria-hidden />{c.handoff_reason ? label({}, c.handoff_reason) : 'Desk takeover'}</div>}
                   </button>
@@ -87,17 +116,25 @@ export default function Conversations() {
             </ul>
           )}
         </div>
+        {pages > 1 && (
+          <div className="flex items-center justify-between border-t border-line px-3 py-2 text-xs text-ink-2">
+            <span>Page {page} of {pages}</span>
+            <div className="flex gap-1">
+              <Button size="sm" disabled={page <= 1} onClick={() => setPaging({ view, page: page - 1 })} aria-label="Previous page"><ChevronLeft className="size-3.5" /></Button>
+              <Button size="sm" disabled={page >= pages} onClick={() => setPaging({ view, page: page + 1 })} aria-label="Next page"><ChevronRight className="size-3.5" /></Button>
+            </div>
+          </div>
+        )}
       </Card>
-      {id ? <Thread id={id} /> : (
+      {id ? <Thread id={id} params={params} /> : (
         <Card className="hidden place-items-center lg:grid"><Empty title="Select a conversation" hint="The AI handles conversations on its own; take over any time to reply as the NDR desk." /></Card>
       )}
     </div>
   )
 }
 
-function Thread({ id }: { id: string }) {
+function Thread({ id, params }: { id: string; params: URLSearchParams }) {
   const qc = useQueryClient()
-  const canAct = !!opsToken.get()
   const q = useQuery({ queryKey: ['conversation', id], queryFn: () => api.get<ConversationDetail>(`/api/conversations/${id}`), refetchInterval: 6_000 })
   const [text, setText] = useState('')
   const [asCustomer, setAsCustomer] = useState('')
@@ -121,6 +158,13 @@ function Thread({ id }: { id: string }) {
   if (!q.data) return <Card><Spinner /></Card>
   const c = q.data
   const human = c.mode === 'human'
+  const colleague = human && c.owner && !c.owner_is_you ? c.owner : null  // the server checks the same
+  const canAct = can('desk') && c.source !== 'demo' && (!colleague || can('supervise'))  // demo records are recordings
+  // back to the list this conversation is in, with the filters it was opened with
+  const list = new URLSearchParams(params)
+  const own = ['live', 'whatsapp'].includes(c.source) ? '' : c.source === 'demo' ? 'demo' : c.source === 'simulator' ? 'simulation' : 'evaluation'
+  if (own && !list.has('scope')) list.set('scope', own)
+  const back = `/conversations${list.size ? `?${list}` : ''}`
   const silenced = c.shipment.opted_out || c.state === 'OPTED_OUT'
 
   return (
@@ -128,7 +172,7 @@ function Thread({ id }: { id: string }) {
       <Card className="flex min-h-[70dvh] min-w-0 flex-col overflow-hidden xl:min-h-0">
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
-            <Link to="/conversations" className="rounded-md p-1 text-ink-2 hover:bg-canvas lg:hidden" aria-label="Back to conversations"><ArrowLeft className="size-4" /></Link>
+            <Link to={back} className="rounded-md p-1 text-ink-2 hover:bg-canvas lg:hidden" aria-label="Back to conversations"><ArrowLeft className="size-4" /></Link>
             <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="font-semibold">{c.shipment.customer}</span>
@@ -141,6 +185,7 @@ function Thread({ id }: { id: string }) {
           <div className="flex items-center gap-2">
             <StateBadge state={c.state} />
             {c.state !== 'HUMAN_HANDOFF' && <ModeBadge mode={c.mode} />}
+            {colleague && can('supervise') && <Button size="sm" onClick={() => takeover.mutate()} loading={takeover.isPending} disabled={!canAct || silenced}><Hand className="size-3.5" />Take over from {colleague}</Button>}
             {human ? (
               <Button size="sm" onClick={() => resume.mutate()} loading={resume.isPending} disabled={!canAct || silenced}><Bot className="size-3.5" />Hand back to AI</Button>
             ) : (
@@ -148,10 +193,12 @@ function Thread({ id }: { id: string }) {
             )}
           </div>
         </header>
+        {c.source === 'simulator' && <p className="border-b border-line bg-canvas px-4 py-2 text-xs text-ink-2" role="note"><span className="font-semibold">Demo, simulated:</span> a script or one of us answered as the customer. No customer was contacted. <Link className="text-brand-700 underline" to={`/chat?awb=${c.shipment.awb}`}>Open the customer chat</Link></p>}
+        {c.source === 'demo' && <p className="border-b border-line bg-canvas px-4 py-2 text-xs text-ink-2" role="note"><span className="font-semibold">Demo record:</span> a prepared conversation, answered by the real agent against a simulated TMS. No customer was contacted.</p>}
         {c.status_group === 'escalated' && (
           <div className="flex items-start gap-2 border-b border-warning/40 bg-warning/10 px-4 py-2 text-xs text-[#7a5200]" role="status">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span><span className="font-semibold">Escalated to the NDR desk:</span> {c.handoff_reason ? label({}, c.handoff_reason) : 'taken over by the desk'}. {human ? 'The AI is paused until you hand it back.' : 'Take over to reply and act.'}</span>
+            <span><span className="font-semibold">Escalated to the NDR desk:</span> {c.handoff_reason ? label({}, c.handoff_reason) : 'taken over by the desk'}. {colleague ? `${colleague} answers this customer; the AI is paused. ${can('supervise') ? 'You can take it over or hand it back.' : 'A supervisor can change that.'}` : human ? 'The AI is paused until you hand it back.' : 'Take over to reply and act.'}</span>
           </div>
         )}
         <div className="chat-bg min-h-0 flex-1 overflow-y-auto px-4 py-4 scroll-thin" tabIndex={0} role="region" aria-label="Messages">
@@ -168,7 +215,7 @@ function Thread({ id }: { id: string }) {
               <Button variant="primary" type="submit" loading={send.isPending} disabled={!canAct || !text.trim()}><Send className="size-3.5" />Send</Button>
             </form>
           ) : (
-            <p className="text-xs text-ink-3">{canAct ? 'The AI is handling this conversation. Take over to reply yourself.' : 'Read-only. Enter the ops token in Settings to take over or act.'}</p>
+            <p className="text-xs text-ink-3">{canAct ? 'The AI is handling this conversation. Take over to reply yourself.' : 'Read-only. Enter the ops token or your account in Settings to take over or act.'}</p>
           )}
           {canAct && !silenced && (
             <details className="rounded-lg border border-dashed border-line px-3 py-2 text-xs text-ink-2">
@@ -244,6 +291,10 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
   return (
     <div className="space-y-4 p-4 text-sm">
       <dl className="grid grid-cols-[100px_minmax(0,1fr)] gap-x-3 gap-y-1.5 [&_dd]:break-words">
+        <dt className="text-ink-3">AWB</dt><dd>{s.awb}</dd>
+        {s.ndr_id && <><dt className="text-ink-3">NDR event</dt><dd>{s.ndr_id}{s.attempt_no ? ` · attempt ${s.attempt_no}` : ''}</dd></>}
+        <dt className="text-ink-3">NDR reason</dt><dd>{label(REASON_LABEL, s.reason_code)} · {dateTime(s.attempted_at)}</dd>
+        <dt className="text-ink-3">Status</dt><dd>{label(STATE_LABEL, c.state)}</dd>
         <dt className="text-ink-3">Outcome</dt><dd><OutcomeBadge outcome={c.outcome} /></dd>
         <dt className="text-ink-3">Language</dt><dd>{label(LANG_LABEL, c.language)}</dd>
         <dt className="text-ink-3">TMS status</dt><dd>{label({}, s.status)}</dd>
@@ -255,9 +306,24 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
         {c.handoff_reason && <><dt className="text-ink-3">Last hand-off</dt><dd>{label({}, c.handoff_reason)}</dd></>}
         {c.pending_action && <><dt className="text-ink-3">Awaiting yes</dt><dd>{describePending(c.pending_action)}</dd></>}
         <dt className="text-ink-3">Channel</dt><dd>{c.channel === 'whatsapp' ? 'WhatsApp Business' : 'Web chat / simulator'}</dd>
-        <dt className="text-ink-3">Source</dt><dd>{c.source}</dd>
+        <dt className="text-ink-3">Source</dt><dd>{label(SOURCE_LABEL, c.source)}</dd>
         <dt className="text-ink-3">Started</dt><dd>{dateTime(c.created_at)}</dd>
       </dl>
+      {c.actions && (
+        <section className="rounded-lg border border-line p-3" aria-label="TMS write-back">
+          <h4 className="mb-2 text-xs font-semibold">TMS write-back</h4>
+          {!c.actions.length ? <p className="text-xs text-ink-2">None. This conversation wrote nothing to the TMS.</p> : (
+            <ul className="space-y-2 text-xs">
+              {c.actions.map((a) => (
+                <li key={a.id}><WritebackBadge write={a} />
+                  <div className="mt-1 text-ink-2">{[a.http_status && `HTTP ${a.http_status}`, `${a.attempts} ${a.attempts === 1 ? 'try' : 'tries'}`, dateTime(a.completed_at ?? a.created_at)].filter(Boolean).join(' · ')}</div>
+                  {a.error && <div className="mt-0.5 text-[#9b1c1d]">{a.error}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       {canAct && voiceOn && !c.shipment.opted_out && (
         <Button size="sm" className="w-full" onClick={() => callNow.mutate()} loading={callNow.isPending}>
           <PhoneCall className="size-3.5" />{cfg.data?.voice_provider === 'simulated' ? 'Call now (simulated)' : 'Call now'}
@@ -271,7 +337,7 @@ function Details({ c, canAct, onDone }: { c: ConversationDetail; canAct: boolean
             <option value="reattempt">Schedule re-attempt</option>
             <option value="address_update">Update address</option>
             <option value="prepaid">Convert to prepaid</option>
-            <option value="rto">Confirm RTO</option>
+            <option value="rto" disabled={!can('supervise')}>Confirm RTO{can('supervise') ? '' : ' (supervisor)'}</option>
           </Select>
           {action === 'reattempt' && (
             <div className="flex gap-2">

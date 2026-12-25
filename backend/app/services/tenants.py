@@ -12,6 +12,7 @@ from app.core.security import decrypt_secret, encrypt_secret, key_fingerprint
 from app.database.session import SessionLocal
 from app.integrations.tms.client import ApiCallLog, TmsClient
 from app.models.entities import ApiLog, Tenant
+from app.services.origins import is_sandbox
 
 log = logging.getLogger("tenants")
 
@@ -49,10 +50,36 @@ def get_or_create_tenant(db: Session, api_key: str, *, label: str = "", is_conso
     return tenant
 
 
+def _consoles(db: Session) -> list[Tenant]:
+    return list(db.scalars(select(Tenant).where(Tenant.is_console.is_(True)).order_by(Tenant.id.desc())))
+
+
+def _console_with(db: Session, key: str) -> Tenant | None:
+    return db.scalar(select(Tenant).where(Tenant.key_fingerprint == key_fingerprint(key), Tenant.is_console.is_(True)))
+
+
+def rotate_console_key(db: Session, new_key: str) -> Tenant:
+    """The same TMS account gets a new key. Its records stay where they are, and with them who said STOP and who was erased."""
+    if _console_with(db, new_key) is not None:
+        raise ValueError("This key is already the console's key")
+    if db.scalar(select(Tenant.id).where(Tenant.key_fingerprint == key_fingerprint(new_key))) is not None:
+        raise ValueError("This key was already used through the evaluation API: ask for a fresh one")
+    consoles = _consoles(db)
+    if not consoles:
+        raise ValueError("No earlier key: just set TMS_API_KEY")
+    tenant = consoles[0]
+    tenant.key_fingerprint, tenant.api_key_enc = key_fingerprint(new_key), encrypt_secret(new_key)
+    db.commit()
+    return tenant
+
+
 def console_tenant(db: Session) -> Tenant | None:
     key = get_settings().tms_api_key
     if not key:
         return None
+    if not is_sandbox() and _console_with(db, key) is None and _consoles(db):
+        raise RuntimeError("TMS_API_KEY is new to this database, which has customers of another key. STOP requests and erasures belong to "
+                           "the key: run scripts/rotate_tms_key.py first, or customers who said STOP would be contacted again")
     return get_or_create_tenant(db, key, label="console", is_console=True)
 
 

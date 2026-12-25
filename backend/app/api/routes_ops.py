@@ -1,39 +1,48 @@
-"""Operations console API. Reads are open but PII-masked; every mutation needs X-Ops-Token."""
+"""Operations console API. Who may read and change what is decided in access.py."""
 from __future__ import annotations
 
-import hmac
-
 import asyncio
+import logging
+import re
 import uuid
-from datetime import date
+from contextlib import asynccontextmanager
+from datetime import date, datetime, time, timedelta, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, func, or_, select, text
 from sqlalchemy.orm import Session
 
+from app.agents.dates import IST
 from app.agents import agent as A
 from app.agents.nlu_rules import classify
 from app.agents.safety import check_outgoing
 from app.agents.templates import LANGS
-from app.api.deps import has_ops_token
+from app.api.access import by, current, demand, gate, hides_customers, public_mode, require, reveals
 from app.core.config import get_settings
-from app.core.pii import mask_address_line, mask_name, mask_phone, redact_text
-from app.core.security import require_ops_token
+from app.core.pii import mask_address, mask_name, mask_note, mask_phone, mask_pincode, redact_text
+from app.core.security import same_secret
 from app.core.text import PlainText, has_control_chars
 from app.database.session import get_db
 from app.integrations.tms.client import TmsError
 from app.models.entities import (
-    Action, ApiLog, Brand, Conversation, EvalResult, EvalRun, Message, NdrEvent, Shipment, Tenant, TimelineEvent,
+    Action, ApiLog, Brand, Conversation, EvalResult, EvalRun, Message, NdrEvent, Shipment, Staff, Tenant, TimelineEvent,
     VoiceCall, as_utc, utcnow,
 )
 from app.services import conversations as convs
-from app.services import jobs, metrics
+from app.services import jobs, metrics, workflow
 from app.services.actions import apply_tms_view
-from app.services.ingest import upsert_ndr
+from app.services.ingest import InvalidNdr, upsert_ndr
+from app.services.privacy import address_parts
+from app.services.origins import ORIGINS, SCOPES, conversation_scope, origin_column, scope_of
+from app.services.staff import Actor
+from app.services.staff import audit as audit_entry
 from app.services.tenants import console_tenant, make_client, tenant_api_key
 
-router = APIRouter(prefix="/api", tags=["console"])
+log = logging.getLogger("ops")
+router = APIRouter(prefix="/api", tags=["console"], dependencies=[Depends(gate)])
 _background: set = set()
 
 
@@ -63,12 +72,51 @@ def _conv_or_404(db: Session, cid: str) -> Conversation:
     return c
 
 
+def _writable(db: Session, c: Conversation) -> Conversation:
+    """Demo records are recordings: no desk action, simulator or call may start from them, and their key is no TMS key."""
+    if c.source == "demo":
+        raise HTTPException(409, "This is a demo record: it can be read, not changed")
+    return c
+
+
+def _not_a_colleagues(db: Session, actor: Actor, c: Conversation) -> None:
+    """One person answers a customer at a time. A supervisor may take a conversation over from an agent or hand it back."""
+    owner = convs.owner_of(c)
+    if owner is None or owner["id"] == actor.staff_id or actor.can("supervise"):
+        return
+    person = db.get(Staff, owner["id"])
+    if person is not None and person.active:  # a closed account keeps nothing
+        raise HTTPException(409, f"{owner['name']} has taken over this conversation. A supervisor can change that.")
+
+
+@asynccontextmanager
+async def _at_the_desk(db: Session, actor: Actor, cid: str):
+    """The conversation for one desk action, not while the AI is in the middle of an answer or a colleague acts: each would
+    overwrite what the other did."""
+    async with convs.lock(cid):
+        c = _writable(db, _conv_or_404(db, cid))
+        db.refresh(c)
+        _not_a_colleagues(db, actor, c)
+        yield c
+
+
+def _private(c: Conversation | None) -> bool:
+    """A conversation with a customer: not part of the public demo view."""
+    return c is not None and scope_of(c.source) == "operational"
+
+
 def _ndr_for(db: Session, s: Shipment) -> NdrEvent | None:
     return db.scalar(select(NdrEvent).where(NdrEvent.shipment_id == s.id).order_by(desc(NdrEvent.id)))
 
 
 def _customer_name(s: Shipment, ndr: NdrEvent | None) -> str:
     return (ndr.customer_name if ndr and ndr.customer_name else (s.customer.name if s.customer else ""))
+
+
+FIRST_DAY, LAST_DAY = date(2000, 1, 1), date(2100, 1, 1)  # beyond them the change to UTC can leave the calendar
+Page = Annotated[int, Query(ge=1, le=100_000)]
+RowId = Annotated[int, Path(ge=1, le=2**31 - 1)]  # what an integer key can hold: more is unknown, not an error
+_STAFF = re.compile(r"^.*(?= (?:took over|returned control|replied))", re.S)
 
 
 def _message_text(m: Message, reveal: bool, names: list[str], parts: list[str]) -> str:
@@ -85,7 +133,7 @@ def live():
 
 
 @router.get("/health")
-def health(response: Response, db: Session = Depends(get_db)):
+def health(request: Request, response: Response, db: Session = Depends(get_db)):
     """Readiness: database reachable and migrated, plus the state of every integration.
     503 when the database is down, so the platform stops routing traffic here."""
     import time as _t
@@ -110,6 +158,16 @@ def health(response: Response, db: Session = Depends(get_db)):
     status = "ok" if database["ok"] else "degraded"
     if status != "ok":
         response.status_code = 503
+    if public_mode() != "masked" and not (database["ok"] and current(request, db)):  # what a visitor and the host need to know
+        return {"status": status, "time": utcnow().isoformat(), "version": "1.1.0",
+                "commit": (__import__("os").environ.get("RENDER_GIT_COMMIT") or "")[:12] or None,
+                "tms_configured": bool(s.tms_api_key), "llm_enabled": s.llm_enabled, "checks": {"database": database}}
+    if database["ok"] and database["dialect"] == "postgresql":
+        try:  # is this very connection encrypted?
+            database["tls"] = bool(db.execute(text("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")).scalar())
+        except Exception:
+            db.rollback()
+            database["tls"] = None
     return {
         "status": status, "time": utcnow().isoformat(), "version": "1.1.0",
         # the deployed commit, so a deployment can be checked against Git (Render sets RENDER_GIT_COMMIT)
@@ -147,20 +205,40 @@ def public_config():
             "auto_contact_new_ndrs": s.auto_contact_new_ndrs, "sync_interval_seconds": s.sync_interval_seconds,
             "opt_out_scope": s.opt_out_scope, "ops_contact": s.ops_contact, "languages": list(LANGS),
             "voice_provider": s.voice_provider, "whatsapp_configured": s.whatsapp_enabled,
-            "pilot_phone_set": bool(s.pilot_phone),
+            "pilot_phone_set": bool(s.pilot_phone), "public_view": public_mode(), "shared_token": s.legacy_desk_token,
             "states": A.ALL_STATES, "supported_actions": sorted(A.SUPPORTED_ACTIONS)}
 
 
 @router.post("/auth/check")
-def auth_check(_: str = Depends(require_ops_token)):
+def auth_check(_: Actor = Depends(require("read", record=False))):
     return {"ok": True}
 
 
 # ------------------------------------------------------------------ metrics
+SCOPE = "^(operational|simulation|evaluation|demo)$"
+
+
+@router.get("/workflow/summary")
+def workflow_summary(db: Session = Depends(get_db)):
+    """How shipments, NDR events and conversations are linked, and how many are in each workflow status."""
+    return workflow.summary(db)
+
+
+@router.get("/data/summary")
+def data_summary(db: Session = Depends(get_db)):
+    """What the console holds, counted in the database: NDR events, shipments, conversations and evaluation scenarios."""
+    from app.services.data_summary import summary
+    return summary(db)
+
+
 def metric_filters(source: str | None = None, brand: str | None = None, language: str | None = None,
-                   channel: str | None = None, days: int | None = Query(None, ge=1, le=365)) -> "metrics.Filters":
+                   channel: str | None = None, days: int | None = Query(None, ge=1, le=365),
+                   scope: str | None = Query(None, pattern="^(operational|simulation|evaluation|demo|all)$")) -> "metrics.Filters":
+    """For the figures and their exports. Conversations with customers, unless a scope or source is named: an evaluation or a
+    simulation must never look like a customer. `all`: everything but the demo records, for technical checks."""
+    scope = scope or (None if source else "operational")
     return metrics.Filters(source=source or None, brand=brand or None, language=language or None,
-                           channel=channel or None, days=days)
+                           channel=channel or None, days=days, scope=None if scope == "all" else scope)
 
 
 @router.get("/metrics/overview")
@@ -169,16 +247,75 @@ def metrics_overview(f: "metrics.Filters" = Depends(metric_filters), db: Session
 
 
 @router.get("/metrics/business")
-def metrics_business(f: "metrics.Filters" = Depends(metric_filters), scope: str = Query("real", pattern="^(real|all)$"),
+def metrics_business(source: str | None = None, brand: str | None = None, language: str | None = None,
+                     channel: str | None = None, days: int | None = Query(None, ge=1, le=365),
+                     scope: str = Query("real", pattern="^(real|all)$"),
                      db: Session = Depends(get_db)):
     """The brief's pilot targets, each MET / NOT_MET / INFO / NOT_YET_MEASURABLE, with the data it needs."""
     from app.services.business import business_targets
-    return business_targets(db, f, scope=scope)
+    return business_targets(db, metric_filters(source, brand, language, channel, days, "all"), scope=scope)
 
 
 @router.get("/metrics/breakdowns")
 def metrics_breakdowns(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
     return metrics.breakdowns(db, f)
+
+
+def _india_midnight(d: date) -> datetime:
+    return datetime.combine(d, time.min, IST).astimezone(timezone.utc)
+
+
+def shipment_query(search: str | None = None, reason: str | None = None, status: str | None = None,
+                   language: str | None = None, brand: str | None = None, state: str | None = None,
+                   source: str | None = None, origin: str | None = Query(None, pattern=f"^({'|'.join(ORIGINS)})$"),
+                   workflow_status: str | None = Query(None, alias="workflow", pattern=f"^({'|'.join(workflow.STATUSES)})$"),
+                   scope: str | None = Query(None, pattern=SCOPE), sort: str = Query("newest", pattern="^(newest|priority)$"),
+                   date_from: date | None = Query(None, alias="from", ge=FIRST_DAY, le=LAST_DAY),
+                   date_to: date | None = Query(None, alias="to", ge=FIRST_DAY, le=LAST_DAY)):
+    # Latest conversation per NDR, joined in SQL; filters, count and paging run in the database.
+    newest = (select(Conversation.ndr_event_id, func.max(Conversation.created_at).label("mx"))
+              .where(Conversation.ndr_event_id.is_not(None)).group_by(Conversation.ndr_event_id).subquery())
+    lang = func.coalesce(Conversation.language, NdrEvent.preferred_language, "unknown")
+    st = func.coalesce(Conversation.state, "NOT_CONTACTED")
+    src = func.coalesce(Conversation.source, NdrEvent.source)
+    org, wf = origin_column(), workflow.status_column()
+    base = (select(NdrEvent, Shipment, Conversation, Brand.name, org.label("origin"), wf.label("wf"), workflow.block_column().label("bl"))
+            .join(Shipment, Shipment.id == NdrEvent.shipment_id)
+            .outerjoin(Brand, Brand.id == Shipment.brand_id)
+            .outerjoin(newest, newest.c.ndr_event_id == NdrEvent.id)
+            .outerjoin(Conversation, and_(Conversation.ndr_event_id == NdrEvent.id,
+                                          Conversation.created_at == newest.c.mx)))
+    q = (search or "").strip().lower()
+    if q:
+        base = base.where(or_(func.lower(Shipment.awb).contains(q, autoescape=True),
+                              func.lower(NdrEvent.ndr_id).contains(q, autoescape=True)))
+    if reason:
+        base = base.where(NdrEvent.reason_code == reason)
+    if status:
+        base = base.where(Shipment.status == status)
+    if language:
+        base = base.where(lang == language)
+    if brand:
+        base = base.where(Brand.name == brand)
+    if state:
+        base = base.where(st == state)
+    if source:
+        base = base.where(src == source)
+    if workflow_status:
+        base = base.where(wf == workflow_status)
+    if scope:
+        base = base.where(workflow.in_scope(scope))
+    if date_from:  # days of the failed attempt, in India
+        base = base.where(NdrEvent.attempted_at >= _india_midnight(date_from))
+    if date_to:
+        base = base.where(NdrEvent.attempted_at < _india_midnight(date_to + timedelta(days=1)))
+    if origin:
+        base = base.where(org == origin)
+    elif not source and scope != "demo":  # demo records only when asked for
+        base = base.where(NdrEvent.source != "demo")
+    if sort == "priority":  # later attempts first (fewer chances left), then who has waited longest
+        return base.order_by(desc(NdrEvent.attempt_no), NdrEvent.attempted_at, NdrEvent.id)
+    return base.order_by(desc(NdrEvent.attempted_at), NdrEvent.id)
 
 
 # ------------------------------------------------------------------ exportable reports (CSV, no PII)
@@ -202,9 +339,9 @@ def _csv(name: str, header: list[str], rows) -> Response:
 
 
 @router.get("/reports/conversations.csv")
-def report_conversations(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db)):
+def report_conversations(f: "metrics.Filters" = Depends(metric_filters), db: Session = Depends(get_db), hide: bool = Depends(hides_customers)):
     """One row per conversation. AWB, brand, reason and outcomes only: no names, phones or addresses."""
-    convs = metrics._conversations(db, f)
+    convs = [c for c in metrics._conversations(db, f) if not (hide and _private(c))]
     ships = {s.id: s for s in db.scalars(select(Shipment).where(Shipment.id.in_({c.shipment_id for c in convs})))} \
         if convs else {}
     ndrs = {n.id: n for n in db.scalars(select(NdrEvent).where(NdrEvent.id.in_({c.ndr_event_id for c in convs})))} \
@@ -216,10 +353,24 @@ def report_conversations(f: "metrics.Filters" = Depends(metric_filters), db: Ses
         rows.append([c.id, sh.awb if sh else "", sh.brand.name if sh and sh.brand else "", n.reason_code if n else "",
                      c.language, c.channel, c.source, c.state, metrics.status_group(c), c.outcome or "",
                      c.handoff_reason or "", as_utc(c.created_at).isoformat(),
-                     as_utc(c.resolved_at).isoformat() if c.resolved_at else "", round(m, 1) if m is not None else ""])
+                     as_utc(c.resolved_at).isoformat() if c.resolved_at else "", round(m, 1) if m is not None else "", scope_of(c.source), n.ndr_id if n else ""])
     return _csv("ndr_conversations.csv", ["conversation_id", "awb", "brand", "reason", "language", "channel", "source",
                                           "state", "status_group", "outcome", "escalation_reason", "started_at",
-                                          "resolved_at", "minutes_to_resolve"], rows)
+                                          "resolved_at", "minutes_to_resolve", "scope", "ndr_id"], rows)
+
+
+@router.get("/reports/shipments.csv")
+def report_shipments(base=Depends(shipment_query), db: Session = Depends(get_db)):
+    """One row per NDR event, with the filters of the shipment list. No names, phones or addresses."""
+    found = db.execute(base).all()
+    writes = dict(db.execute(select(Action.conversation_id, Action.status).where(Action.conversation_id.is_not(None)).order_by(Action.id)).tuples().all())
+    rows = [[s.awb, n.ndr_id, brand or "", n.reason_code, n.attempt_no, iso(n.attempted_at) or "",
+             c.language if c else (n.preferred_language or "unknown"), s.payment_mode, s.cod_amount, s.status, origin,
+             "yes" if bl is None else "no", wf, workflow.next_action(wf, c, bl), writes.get(c.id, "") if c else "", c.state if c else "NOT_CONTACTED", (c.outcome or "") if c else "", scope_of(c.source) if c else "", c.id if c else ""]
+            for n, s, c, brand, origin, wf, bl in found]
+    return _csv("ndr_shipments.csv", ["awb", "ndr_id", "brand", "reason", "attempt_no", "attempted_at", "language", "payment_mode",
+                                      "cod_amount", "tms_status", "record_source", "eligible", "workflow", "next_action", "tms_writeback", "conversation_state", "outcome",
+                                      "conversation_scope", "conversation_id"], rows)
 
 
 @router.get("/reports/{dimension}.csv")
@@ -234,7 +385,7 @@ def report_breakdown(dimension: str, f: "metrics.Filters" = Depends(metric_filte
 
 
 @router.get("/eval/runs/{run_id}/results.csv")
-def eval_results_csv(run_id: int, db: Session = Depends(get_db)):
+def eval_results_csv(run_id: RowId, db: Session = Depends(get_db)):
     if not db.get(EvalRun, run_id):
         raise HTTPException(404, "unknown run")
     rows = [[r.sample_id, r.language, r.reason_code, r.gold_action, r.predicted_action, r.passed,
@@ -246,104 +397,98 @@ def eval_results_csv(run_id: int, db: Session = Depends(get_db)):
 
 # ------------------------------------------------------------------ shipments
 @router.get("/shipments")
-def list_shipments(search: str | None = None, reason: str | None = None, status: str | None = None,
-                   language: str | None = None, brand: str | None = None, state: str | None = None,
-                   source: str | None = None, page: int = Query(1, ge=1), page_size: int = Query(25, ge=1, le=200),
-                   db: Session = Depends(get_db)):
-    # Latest conversation per NDR, joined in SQL; filters, count and paging run in the database.
-    newest = (select(Conversation.ndr_event_id, func.max(Conversation.created_at).label("mx"))
-              .where(Conversation.ndr_event_id.is_not(None)).group_by(Conversation.ndr_event_id).subquery())
-    lang = func.coalesce(Conversation.language, NdrEvent.preferred_language, "unknown")
-    st = func.coalesce(Conversation.state, "NOT_CONTACTED")
-    src = func.coalesce(Conversation.source, NdrEvent.source)
-    base = (select(NdrEvent, Shipment, Conversation, Brand.name)
-            .join(Shipment, Shipment.id == NdrEvent.shipment_id)
-            .outerjoin(Brand, Brand.id == Shipment.brand_id)
-            .outerjoin(newest, newest.c.ndr_event_id == NdrEvent.id)
-            .outerjoin(Conversation, and_(Conversation.ndr_event_id == NdrEvent.id,
-                                          Conversation.created_at == newest.c.mx)))
-    q = (search or "").strip().lower()
-    if q:
-        base = base.where(or_(func.lower(Shipment.awb).contains(q, autoescape=True),
-                              func.lower(NdrEvent.ndr_id).contains(q, autoescape=True)))
-    if reason:
-        base = base.where(NdrEvent.reason_code == reason)
-    if status:
-        base = base.where(Shipment.status == status)
-    if language:
-        base = base.where(lang == language)
-    if brand:
-        base = base.where(Brand.name == brand)
-    if state:
-        base = base.where(st == state)
-    if source:
-        base = base.where(src == source)
-    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
-    rows = db.execute(base.order_by(desc(NdrEvent.attempted_at), NdrEvent.id)
+def list_shipments(base=Depends(shipment_query), page: Page = 1, page_size: int = Query(25, ge=1, le=200),
+                   db: Session = Depends(get_db), hide: bool = Depends(hides_customers)):
+    total = db.scalar(select(func.count()).select_from(base.order_by(None).with_only_columns(NdrEvent.id).subquery())) or 0
+    rows = db.execute(base
                       .offset((page - 1) * page_size).limit(page_size)).all()
     items = []
-    for ndr, s, conv, brand_name in rows:
+    last = workflow.latest_actions(db, [r[1].id for r in rows])
+    said = workflow.messages_and_writes(db, [r[2] for r in rows if r[2] and not (hide and _private(r[2]))])
+    for ndr, s, conv, brand_name, origin, status, block in rows:
+        event = last.get(s.id)
         items.append({
             "awb": s.awb, "ndr_id": ndr.ndr_id, "brand": brand_name or "", "reason_code": ndr.reason_code,
-            "courier_remark": ndr.courier_remark, "attempt_no": ndr.attempt_no, "attempted_at": iso(ndr.attempted_at),
+            "courier_remark": mask_note(ndr.courier_remark, [_customer_name(s, ndr)]), "attempt_no": ndr.attempt_no, "attempted_at": iso(ndr.attempted_at),
             "customer": mask_name(_customer_name(s, ndr)), "city": (s.address or {}).get("city"),
             "language": conv.language if conv else (ndr.preferred_language or "unknown"),
             "shipment_status": s.status, "payment_mode": s.payment_mode, "cod_amount": s.cod_amount,
             "conversation_id": conv.id if conv else None, "state": conv.state if conv else "NOT_CONTACTED",
             "mode": conv.mode if conv else None, "outcome": conv.outcome if conv else None,
-            "source": conv.source if conv else ndr.source, "opted_out": s.opted_out,
+            "source": conv.source if conv else ndr.source, "origin": origin, "tms_status": ndr.tms_status,
+            "scope": scope_of(conv.source) if conv else None, "eligible": block is None,
+            **(said[conv.id] if conv and conv.id in said else {"customer_message": None, "agent_message": None, "writeback": None}),
+            "workflow": status, "blocked_by": block, "next_action": workflow.next_action(status, conv, block),
+            "latest_action": {"kind": event.kind if event else "IMPORTED", "at": iso(event.at if event else ndr.created_at)}, "opted_out": s.opted_out,
             "updated_at": iso(max(filter(None, [as_utc(s.updated_at), as_utc(conv.updated_at) if conv else None]))),
         })
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
 
 def _timeline(db: Session, shipment: Shipment, reveal: bool) -> list[dict]:
+    talks = [] if reveal else db.scalars(select(Conversation).where(Conversation.shipment_id == shipment.id)).all()
+    parts = address_parts(shipment, talks, [m for c in talks for m in c.messages])
+
+    def note(text: str | None) -> str | None:
+        return text if reveal else mask_note(text, [], parts)
     evs = db.scalars(select(TimelineEvent).where(TimelineEvent.shipment_id == shipment.id).order_by(TimelineEvent.at,
                                                                                                     TimelineEvent.id)).all()
     return [{"id": e.id, "at": iso(e.at), "kind": e.kind, "conversation_id": e.conversation_id,
-             "customer_text": e.customer_text, "ai_decision": e.ai_decision, "api_action": e.api_action,
-             "api_result": e.api_result, "shipment_status": e.shipment_status, "human": e.human,
+             "customer_text": redact_text(e.customer_text, [], parts) if e.customer_text and not reveal else e.customer_text, "ai_decision": e.ai_decision if reveal else note(_STAFF.sub("desk", e.ai_decision) if e.human and e.ai_decision else e.ai_decision), "api_action": e.api_action,
+             "api_result": note(e.api_result), "shipment_status": e.shipment_status, "human": e.human,
              "detail": e.detail if reveal else None} for e in evs]
 
 
 @router.get("/shipments/{awb}")
-def shipment_detail(awb: str, db: Session = Depends(get_db), reveal: bool = Depends(has_ops_token)):
+def shipment_detail(awb: str, db: Session = Depends(get_db), reveal: bool = Depends(reveals), hide: bool = Depends(hides_customers)):
     s = _shipment_or_404(db, awb)
     ndrs = db.scalars(select(NdrEvent).where(NdrEvent.shipment_id == s.id).order_by(NdrEvent.id)).all()
+    origins = dict(db.execute(select(NdrEvent.id, origin_column()).join(Shipment, Shipment.id == NdrEvent.shipment_id)
+                              .where(NdrEvent.shipment_id == s.id)).tuples().all())
     conversations = db.scalars(select(Conversation).where(Conversation.shipment_id == s.id)
                                .order_by(Conversation.created_at)).all()
     actions = db.scalars(select(Action).where(Action.shipment_id == s.id).order_by(Action.id)).all()
     ndr = ndrs[-1] if ndrs else None
+    private = {c.id for c in conversations if hide and _private(c)}
+    conversations = [c for c in conversations if c.id not in private]
+    plan = workflow.plan(db, s, ndr, reveal=reveal) if ndr else None
+    if plan and (plan["conversation"] or {}).get("id") in private:
+        plan.update(customer_message=None, agent_message=None)
     addr = dict(s.address or {})
     name = _customer_name(s, ndr)
+
+    def note(text: str | None) -> str | None:
+        return text if reveal else mask_note(text, [name], address_parts(s))
     return {
         "awb": s.awb, "brand": s.brand.name if s.brand else None, "status": s.status, "payment_mode": s.payment_mode,
         "cod_amount": s.cod_amount, "next_attempt": s.next_attempt, "opted_out": s.opted_out,
-        "payment_link": s.payment_link, "items": s.items, "last_synced_at": iso(s.last_synced_at),
+        "payment_link": note(s.payment_link), "items": s.items, "last_synced_at": iso(s.last_synced_at),
         "customer": {"name": name if reveal else mask_name(name),
                      "phone": (s.customer.phone if reveal else mask_phone(s.customer.phone)) if s.customer else None},
-        "address": addr if reveal else {**addr, "line1": mask_address_line(addr.get("line1")),
-                                         "landmark": mask_address_line(addr.get("landmark"))},
-        "ndr_events": [{"ndr_id": n.ndr_id, "reason_code": n.reason_code, "courier_remark": n.courier_remark,
+        "address": addr if reveal else {"line1": "", "landmark": "", **mask_address(addr)},
+        "ndr_events": [{"ndr_id": n.ndr_id, "reason_code": n.reason_code, "courier_remark": note(n.courier_remark),
                         "attempt_no": n.attempt_no, "attempted_at": iso(n.attempted_at), "tms_status": n.tms_status,
-                        "source": n.source} for n in ndrs],
+                        "source": n.source, "origin": origins.get(n.id)} for n in ndrs],
         "conversations": [{"id": c.id, "state": c.state, "mode": c.mode, "outcome": c.outcome, "language": c.language,
                            "source": c.source, "created_at": iso(c.created_at)} for c in conversations],
         "actions": [{"id": a.id, "type": a.type, "status": a.status, "attempts": a.attempts, "http_status": a.http_status,
-                     "actor": a.actor, "error": a.error, "idempotency_key": a.idempotency_key,
-                     "payload": a.payload if reveal else {k: ("***" if k in ("line1", "landmark") else v)
-                                                          for k, v in (a.payload or {}).items()},
+                     "actor": a.actor, "error": note(a.error), "idempotency_key": a.idempotency_key,
+                     "payload": a.payload if reveal else _masked_fields(a.payload),
                      "created_at": iso(a.created_at), "completed_at": iso(a.completed_at)} for a in actions],
-        "timeline": _timeline(db, s, reveal),
-        "tms_timeline": s.tms_timeline or [],
+        "timeline": [e for e in _timeline(db, s, reveal) if e["conversation_id"] not in private],
+        "tms_timeline": [{**e, "detail": note(e["detail"])} if isinstance(e, dict) and isinstance(e.get("detail"), str) else e
+                         for e in s.tms_timeline or []],
+        "workflow": plan,
         "pii_revealed": reveal,
     }
 
 
 @router.post("/shipments/{awb}/refresh")
-async def refresh_shipment(awb: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def refresh_shipment(awb: str, db: Session = Depends(get_db), _: Actor = Depends(require("desk"))):
     s = _shipment_or_404(db, awb)
     tenant = db.get(Tenant, s.tenant_id)
+    if tenant.label == "demo":
+        raise HTTPException(409, "This is a demo record: it can be read, not changed")
     try:
         async with make_client(tenant_api_key(tenant)) as client:
             apply_tms_view(s, await client.get_shipment(awb))
@@ -355,11 +500,18 @@ async def refresh_shipment(awb: str, db: Session = Depends(get_db), _: str = Dep
 
 
 @router.post("/shipments/{awb}/conversation")
-async def start_for_shipment(awb: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def start_for_shipment(awb: str, db: Session = Depends(get_db), _: Actor = Depends(require("desk"))):
     tenant = _console(db)
+    known = db.scalar(select(Shipment).where(Shipment.tenant_id == tenant.id, Shipment.awb == awb))
+    ndr = _ndr_for(db, known) if known else None
+    block = workflow.block_of(db, ndr) if ndr else None
+    if block and block != "has_conversation":  # an existing conversation is returned, never started twice
+        raise HTTPException(409, workflow.BLOCKS[block])
     try:
         async with make_client(tenant_api_key(tenant)) as client:
-            conv, opener, created = await convs.start_conversation(db, tenant, client, awb, source="live")
+            conv, opener, created = await convs.start_conversation(db, tenant, client, awb, source="live", only_open=True)
+    except convs.NdrClosed:
+        raise HTTPException(409, workflow.BLOCKS["closed"])
     except convs.NotFound as exc:
         raise HTTPException(404, str(exc))
     except TmsError as exc:
@@ -367,14 +519,43 @@ async def start_for_shipment(awb: str, db: Session = Depends(get_db), _: str = D
     return {"conversation_id": conv.id, "created": created, "messages": opener}
 
 
+@router.post("/shipments/{awb}/simulation")
+async def simulate_for_shipment(awb: str, db: Session = Depends(get_db), _: Actor = Depends(require("desk"))):
+    """Open the customer chat for this shipment as a simulation: the real agent and the TMS sandbox, but no customer.
+    One per NDR. It is stored as a simulation, never as an operational conversation."""
+    tenant = _console(db)
+    known = db.scalar(select(Shipment).where(Shipment.tenant_id == tenant.id, Shipment.awb == awb))
+    ndr = _ndr_for(db, known) if known else None
+    if ndr is None:
+        raise HTTPException(404, "Unknown AWB")
+    old = convs.latest_conversation(db, known, ndr)
+    why = workflow.simulation_block(workflow.block_of(db, ndr), old.source if old else None)
+    if why:
+        raise HTTPException(409, why)
+    if old:
+        return {"conversation_id": old.id, "created": False}
+    try:
+        async with make_client(tenant_api_key(tenant)) as client:
+            conv, _opener, created = await convs.start_conversation(db, tenant, client, awb, source="simulator", only_open=True)
+    except convs.NdrClosed:
+        raise HTTPException(409, workflow.BLOCKS["closed"])
+    except convs.NotFound as exc:
+        raise HTTPException(404, str(exc))
+    except TmsError as exc:
+        raise HTTPException(502, f"TMS error: {exc.code}")
+    if conv.source != "simulator":  # the sync or the desk was faster
+        raise HTTPException(409, "This shipment already has a conversation that is not a simulation")
+    return {"conversation_id": conv.id, "created": created}
+
+
 # ------------------------------------------------------------------ conversations
 def _conv_summary(c: Conversation, s: Shipment, ndr: NdrEvent | None, brands: dict) -> dict:
     last = c.messages[-1] if c.messages else None
     return {"id": c.id, "awb": s.awb, "brand": brands.get(s.brand_id, ""), "reason_code": ndr.reason_code if ndr else None,
             "customer": mask_name(_customer_name(s, ndr)), "state": c.state, "mode": c.mode, "outcome": c.outcome,
-            "language": c.language, "source": c.source, "channel": c.channel, "handoff_reason": c.handoff_reason,
+            "language": c.language, "source": c.source, "scope": scope_of(c.source), "channel": c.channel, "handoff_reason": c.handoff_reason,
             "status_group": metrics.status_group(c), "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at), "updated_at": iso(c.updated_at),
-            "last_message": (redact_text(last.text, [_customer_name(s, ndr)]) if last else None),
+            "last_message": (redact_text(last.text, [_customer_name(s, ndr)], address_parts(s, [c], c.messages)) if last else None),
             "last_message_from": last.sender if last else None, "message_count": len(c.messages)}
 
 
@@ -383,8 +564,9 @@ def list_conversations(state: str | None = None, mode: str | None = None, langua
                        source: str | None = None, search: str | None = None, attention: bool = False,
                        brand: str | None = None, reason: str | None = None, channel: str | None = None,
                        group: str | None = Query(None, pattern="^(pending|resolved|escalated)$"),
-                       page: int = Query(1, ge=1), page_size: int = Query(30, ge=1, le=200),
-                       db: Session = Depends(get_db)):
+                       days: int | None = Query(None, ge=1, le=365), scope: str | None = Query(None, pattern=SCOPE),
+                       page: Page = 1, page_size: int = Query(30, ge=1, le=200),
+                       db: Session = Depends(get_db), hide: bool = Depends(hides_customers)):
     """Filtering, search and paging run in SQL; only the requested page is loaded."""
     from sqlalchemy import func, or_
     escalated = (Conversation.state == A.HUMAN_HANDOFF) | (Conversation.mode == "human")
@@ -393,6 +575,12 @@ def list_conversations(state: str | None = None, mode: str | None = None, langua
                      (Conversation.source, source), (Conversation.channel, channel)):
         if val:
             q = q.where(col == val)
+    if scope or not source:
+        q = q.where(conversation_scope(scope))
+    if hide:
+        q = q.where(Conversation.source.not_in(SCOPES["operational"]))
+    if days:
+        q = q.where(Conversation.created_at >= utcnow() - timedelta(days=days))
     if attention or group == "escalated":
         q = q.where(escalated)
     elif group == "pending":
@@ -416,46 +604,66 @@ def list_conversations(state: str | None = None, mode: str | None = None, langua
             "items": [_conv_summary(c, s, ndrs.get(c.ndr_event_id), brands) for c, s in rows]}
 
 
+def _masked_fields(d: dict | None) -> dict:
+    return {k: "***" if k in ("line1", "landmark", "address_line") else mask_pincode(v) if k in ("pincode", "bare_pincode") else
+            mask_note(v) if isinstance(v, str) else v for k, v in (d or {}).items()}
+
+
 def _masked_decision(d: dict | None, reveal: bool) -> dict | None:
     if not d or reveal:
         return d
-    ex = {k: ("***" if k in ("address_line", "landmark") else v) for k, v in (d.get("extracted_information") or {}).items()}
-    return {**d, "extracted_information": ex, "customer_reply": None}
+    return {**d, "extracted_information": _masked_fields(d.get("extracted_information")), "reason": mask_note(d.get("reason")), "customer_reply": None}
 
 
 @router.get("/conversations/{cid}")
-def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = Depends(has_ops_token)):
+def conversation_detail(cid: str, db: Session = Depends(get_db), reveal: bool = Depends(reveals), hide: bool = Depends(hides_customers),
+                        actor: Actor | None = Depends(current)):
     c = _conv_or_404(db, cid)
+    if hide and _private(c):
+        raise HTTPException(401, "Sign in to see a conversation with a customer")
     s = db.get(Shipment, c.shipment_id)
     ndr = db.get(NdrEvent, c.ndr_event_id) if c.ndr_event_id else None
     name = _customer_name(s, ndr)
-    parts = [p.strip() for p in str((s.address or {}).get("line1", "")).split(",") if p.strip()]
+    parts = address_parts(s, [c], c.messages)
     ctx = dict(c.context or {})
     pending = ctx.get("pending")
+    owner = convs.owner_of(c) if reveal else None  # staff names are for the desk
+
+    def note(text: str | None) -> str | None:
+        return text if reveal else mask_note(text, [name], parts)
+
+    def nlu(m: Message) -> dict | None:
+        d = {k: v for k, v in (m.nlu or {}).items() if k not in ("address", "decision")}
+        return (d if reveal else _masked_fields(d)) if m.nlu else None
     return {
-        "id": c.id, "state": c.state, "mode": c.mode, "outcome": c.outcome, "language": c.language, "source": c.source,
+        "id": c.id, "state": c.state, "mode": c.mode, "owner": owner["name"] if owner else None,
+        "owner_is_you": bool(owner and actor and owner["id"] == actor.staff_id), "outcome": c.outcome, "language": c.language, "source": c.source,
         "channel": c.channel, "status_group": metrics.status_group(c), "handoff_reason": c.handoff_reason, "reminders_sent": c.reminders_sent, "created_at": iso(c.created_at),
         "resolved_at": iso(c.resolved_at),
-        "pending_action": ({k: ("***" if k in ("line1", "landmark") and not reveal else v) for k, v in pending.items()}
-                           if pending else None),
+        "pending_action": (pending if reveal else _masked_fields(pending)) if pending else None,
         "shipment": {"awb": s.awb, "brand": s.brand.name if s.brand else None, "status": s.status,
                      "payment_mode": s.payment_mode, "cod_amount": s.cod_amount, "next_attempt": s.next_attempt,
                      "items": s.items, "city": (s.address or {}).get("city"), "opted_out": s.opted_out,
                      "customer": name if reveal else mask_name(name),
+                     "ndr_id": ndr.ndr_id if ndr else None, "attempt_no": ndr.attempt_no if ndr else None,
                      "reason_code": ndr.reason_code if ndr else None,
-                     "courier_remark": ndr.courier_remark if ndr else None,
+                     "courier_remark": note(ndr.courier_remark) if ndr else None,
                      "attempted_at": iso(ndr.attempted_at) if ndr else None},
         "messages": [{"id": m.id, "direction": m.direction, "sender": m.sender,
                       "text": _message_text(m, reveal, [name], parts), "language": m.language, "intent": m.intent,
-                      "nlu": ({k: v for k, v in (m.nlu or {}).items() if k not in ("address", "decision")} if m.nlu else None),
+                      "nlu": nlu(m),
                       "decision": _masked_decision((m.nlu or {}).get("decision"), reveal),
-                      "delivery_status": m.delivery_status, "delivery_error": m.delivery_error,
+                      "delivery_status": m.delivery_status, "delivery_error": note(m.delivery_error),
                       "created_at": iso(m.created_at)} for m in c.messages],
         "voice_calls": [{"id": v.id, "provider": v.provider, "attempt": v.attempt, "status": v.status,
-                         "language": v.language, "script": v.script, "error": v.error, "digits": v.digits,
+                         "language": v.language, "script": v.script, "error": note(v.error), "digits": v.digits,
                          "created_at": iso(v.created_at)}
                         for v in db.scalars(select(VoiceCall).where(VoiceCall.conversation_id == c.id)
                                             .order_by(VoiceCall.id))],
+        "scope": scope_of(c.source),
+        "actions": [{"id": a.id, "type": a.type, "status": a.status, "attempts": a.attempts, "http_status": a.http_status, "error": note(a.error),
+                     "created_at": iso(a.created_at), "completed_at": iso(a.completed_at)}
+                    for a in db.scalars(select(Action).where(Action.conversation_id == c.id).order_by(Action.id))],
         "timeline": [e for e in _timeline(db, s, reveal) if e["conversation_id"] in (None, c.id)],
         "pii_revealed": reveal,
     }
@@ -476,26 +684,28 @@ class ActionIn(BaseModel):
 
 
 @router.post("/conversations/{cid}/takeover")
-def takeover(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_db),
-             _: str = Depends(require_ops_token)):
-    c = convs.takeover(db, _conv_or_404(db, cid), (body or OperatorIn()).operator)
+async def takeover(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_db),
+             actor: Actor = Depends(require("desk"))):
+    async with _at_the_desk(db, actor, cid) as c:
+        convs.takeover(db, c, by(actor, (body or OperatorIn()).operator), staff_id=actor.staff_id)
     return {"id": c.id, "mode": c.mode, "state": c.state}
 
 
 @router.post("/conversations/{cid}/resume")
-def resume(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_db),
-           _: str = Depends(require_ops_token)):
-    c = _conv_or_404(db, cid)
-    if c.state == A.OPTED_OUT:
-        raise HTTPException(409, "Customer opted out; the AI cannot resume")
-    c = convs.resume_ai(db, c, (body or OperatorIn()).operator)
+async def resume(cid: str, body: OperatorIn | None = None, db: Session = Depends(get_db),
+           actor: Actor = Depends(require("desk"))):
+    async with _at_the_desk(db, actor, cid) as c:
+        if c.state == A.OPTED_OUT:
+            raise HTTPException(409, "Customer opted out; the AI cannot resume")
+        convs.resume_ai(db, c, by(actor, (body or OperatorIn()).operator))
     return {"id": c.id, "mode": c.mode, "state": c.state}
 
 
 @router.post("/conversations/{cid}/operator-message")
-async def operator_message(cid: str, body: TextIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def operator_message(cid: str, body: TextIn, db: Session = Depends(get_db), actor: Actor = Depends(require("desk"))):
     try:
-        m = convs.operator_message(db, _conv_or_404(db, cid), body.text)
+        async with _at_the_desk(db, actor, cid) as c:
+            m = convs.operator_message(db, c, body.text, by(actor, "desk"))
     except convs.PolicyViolation as exc:
         raise HTTPException(422, str(exc))
     if m.delivery_status == "queued":
@@ -505,10 +715,21 @@ async def operator_message(cid: str, body: TextIn, db: Session = Depends(get_db)
     return {"id": m.id, "text": m.text, "delivery_status": m.delivery_status, "delivery_error": m.delivery_error}
 
 
+def _plain(value, cut: bool = False) -> str:
+    """A remark may be cut short; an address may not, the parcel would go to the wrong place."""
+    text = str(value or "").strip()
+    if has_control_chars(text):
+        raise HTTPException(422, "Text contains control characters")
+    if len(text) > 200 and not cut:
+        raise HTTPException(422, "Text is longer than 200 characters")
+    return text[:200]
+
+
 @router.post("/conversations/{cid}/actions")
-async def operator_action(cid: str, body: ActionIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
-    c = _conv_or_404(db, cid)
-    tenant = db.get(Tenant, c.tenant_id)
+async def operator_action(cid: str, body: ActionIn, db: Session = Depends(get_db), actor: Actor = Depends(require("desk"))):
+    if body.action == "rto":  # final: the parcel goes back and the sale is lost
+        demand(db, actor, "supervise", "return to origin", cid)
+    _writable(db, _conv_or_404(db, cid))
     payload = dict(body.payload)
     if body.action == "reattempt":
         try:
@@ -519,29 +740,32 @@ async def operator_action(cid: str, body: ActionIn, db: Session = Depends(get_db
         err = validate_reattempt(d, str(payload.get("slot")))
         if err:
             raise HTTPException(422, f"Re-attempt not allowed: {err}")
-        payload = {"date": d.isoformat(), "slot": payload["slot"], "note": payload.get("note") or "Scheduled by NDR desk"}
+        payload = {"date": d.isoformat(), "slot": payload["slot"], "note": _plain(payload.get("note"), cut=True) or "Scheduled by NDR desk"}
     elif body.action == "address_update":
-        payload = {k: str(payload.get(k, "")).strip() for k in ("line1", "landmark", "city", "pincode")}
-        if any(has_control_chars(v) for v in payload.values()):
-            raise HTTPException(422, "Address contains control characters")
+        payload = {k: _plain(payload.get(k)) for k in ("line1", "landmark", "city", "pincode")}
     elif body.action == "rto":
-        payload = {"reason": str(payload.get("reason") or "Customer confirmed refusal")[:200]}
+        payload = {"reason": _plain(payload.get("reason"), cut=True) or "Customer confirmed refusal"}
     elif body.action == "prepaid":
         payload = {}
+    what = body.action if body.action in A.SUPPORTED_ACTIONS else "unknown"
+    audit_entry(db, "desk write", actor=actor, target=cid, detail=what)
+    db.commit()
     try:
-        async with make_client(tenant_api_key(tenant)) as client:
-            out = await convs.operator_action(db, c, client, body.action, payload, body.operator)
+        async with _at_the_desk(db, actor, cid) as c, make_client(tenant_api_key(db.get(Tenant, c.tenant_id))) as client:
+            out = await convs.operator_action(db, c, client, body.action, payload, by(actor, body.operator))
     except convs.PolicyViolation as exc:
         raise HTTPException(422, str(exc))
     if not out.ok:
         raise HTTPException(409 if not out.transient else 503, f"TMS did not accept the action: {out.error_code}")
+    audit_entry(db, "desk write", actor=actor, target=cid, result="done", detail=what)
+    db.commit()
     return {"ok": True, "result": out.data}
 
 
 @router.post("/conversations/{cid}/simulate/customer")
-async def simulate_customer(cid: str, body: TextIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def simulate_customer(cid: str, body: TextIn, db: Session = Depends(get_db), _: Actor = Depends(require("desk"))):
     """Demo/QA: type as the customer. Runs the exact production path (agent + real TMS)."""
-    c = _conv_or_404(db, cid)
+    c = _writable(db, _conv_or_404(db, cid))
     tenant = db.get(Tenant, c.tenant_id)
     async with make_client(tenant_api_key(tenant)) as client:
         replies = await convs.handle_customer_messages(db, c, [body.text], client)
@@ -550,8 +774,8 @@ async def simulate_customer(cid: str, body: TextIn, db: Session = Depends(get_db
 
 
 @router.post("/conversations/{cid}/simulate/silence")
-async def simulate_silence(cid: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
-    c = _conv_or_404(db, cid)
+async def simulate_silence(cid: str, db: Session = Depends(get_db), _: Actor = Depends(require("desk"))):
+    c = _writable(db, _conv_or_404(db, cid))
     tenant = db.get(Tenant, c.tenant_id)
     async with make_client(tenant_api_key(tenant)) as client:
         replies = await convs.handle_customer_messages(db, c, [], client)
@@ -568,7 +792,7 @@ class SandboxNdrIn(BaseModel):
 
 
 @router.post("/sandbox/ndr")
-async def sandbox_ndr(body: SandboxNdrIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def sandbox_ndr(body: SandboxNdrIn, db: Session = Depends(get_db), _: Actor = Depends(require("supervise"))):
     s = get_settings()
     pilot = None
     if body.channel == "whatsapp":
@@ -594,30 +818,29 @@ async def sandbox_ndr(body: SandboxNdrIn, db: Session = Depends(get_db), _: str 
 
 
 @router.post("/conversations/{cid}/voice-call")
-async def desk_voice_call(cid: str, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def desk_voice_call(cid: str, db: Session = Depends(get_db), actor: Actor = Depends(require("desk"))):
     """The desk asks for a call now. Consent, quiet hours, the attempt cap and the pilot allowlist
     still apply; the response says what actually happened (simulated calls are never 'placed')."""
     from app.services import voice
-    conv = db.get(Conversation, cid)
-    if conv is None:
-        raise HTTPException(404, "Conversation not found")
+    _writable(db, _conv_or_404(db, cid))
     if voice.get_voice_provider() is None:
         raise HTTPException(400, "Voice calls are off (VOICE_PROVIDER=none or Twilio not fully configured)")
-    shipment = db.get(Shipment, conv.shipment_id)
-    ndr = db.get(NdrEvent, conv.ndr_event_id) if conv.ndr_event_id else None
-    item = (shipment.items[0].get("name") if shipment.items else "") or ""
-    call = await voice.request_call(db, conv, shipment, ndr, language=conv.language,
-                                    brand=shipment.brand.name if shipment.brand else "your brand", item=item,
-                                    desk_initiated=True)
-    db.commit()
+    async with _at_the_desk(db, actor, cid) as conv:
+        shipment = db.get(Shipment, conv.shipment_id)
+        ndr = db.get(NdrEvent, conv.ndr_event_id) if conv.ndr_event_id else None
+        item = (shipment.items[0].get("name") if shipment.items else "") or ""
+        call = await voice.request_call(db, conv, shipment, ndr, language=conv.language,
+                                        brand=shipment.brand.name if shipment.brand else "your brand", item=item,
+                                        desk_initiated=True)
+        db.commit()
     if call is None:
         raise HTTPException(409, f"Attempt limit reached ({get_settings().voice_max_attempts} per NDR)")
-    return {"id": call.id, "provider": call.provider, "status": call.status, "error": call.error,
+    return {"id": call.id, "provider": call.provider, "status": call.status, "error": mask_note(call.error),
             "placed": call.status not in ("simulated", "blocked", "failed")}
 
 
 @router.post("/sync")
-async def trigger_sync(background: BackgroundTasks, contact_new: bool = True, _: str = Depends(require_ops_token)):
+async def trigger_sync(background: BackgroundTasks, contact_new: bool = True, _: Actor = Depends(require("supervise"))):
     if jobs.sync_state["running"]:
         return {"started": False, "reason": "already running"}
     background.add_task(jobs.sync_ndrs, contact_new=contact_new)
@@ -630,19 +853,24 @@ def sync_status():
 
 
 @router.post("/webhooks/tms")
-async def tms_webhook(payload: dict, db: Session = Depends(get_db), token: str | None = None):
-    """Receives ndr.created events. Polling remains the source of truth (events can be dropped)."""
+async def tms_webhook(payload: dict, db: Session = Depends(get_db), token: str | None = None,
+                      x_webhook_token: str | None = Header(default=None)):
+    """Receives ndr.created events. Polling remains the source of truth (events can be dropped). A TMS that can send a header
+    should use X-Webhook-Token: a secret in a URL ends up in proxy logs. A repeated event changes nothing."""
     s = get_settings()
     # Its own secret (never derived from SECRET_KEY, which encrypts stored TMS keys). Required in
     # production; without TMS_WEBHOOK_TOKEN there the webhook is refused and polling carries on.
     if s.tms_webhook_token or s.app_env == "production":
-        if not s.tms_webhook_token or not token or not hmac.compare_digest(token, s.tms_webhook_token):
+        if not same_secret(x_webhook_token or token, s.tms_webhook_token):
             raise HTTPException(401, "bad webhook token")
     raw = payload.get("data") or payload.get("ndr") or payload
     if not isinstance(raw, dict) or "awb" not in raw:
         raise HTTPException(422, "expected an NDR record")
     tenant = _console(db)
-    shipment, ndr, created = upsert_ndr(db, tenant, raw, source="webhook")
+    try:
+        shipment, ndr, created = upsert_ndr(db, tenant, raw, source="webhook")
+    except InvalidNdr as exc:
+        raise HTTPException(422, str(exc))
     if created and s.auto_contact_new_ndrs:
         async with make_client(tenant_api_key(tenant)) as client:
             await convs.start_conversation(db, tenant, client, raw["awb"], source="live", ndr_raw=raw)
@@ -671,7 +899,7 @@ def list_brands(db: Session = Depends(get_db)):
 
 
 @router.put("/brands/{brand_id}")
-def update_brand(brand_id: int, body: BrandIn, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+def update_brand(brand_id: RowId, body: BrandIn, db: Session = Depends(get_db), _: Actor = Depends(require("supervise"))):
     b = db.get(Brand, brand_id)
     if not b:
         raise HTTPException(404, "Unknown brand")
@@ -682,7 +910,7 @@ def update_brand(brand_id: int, body: BrandIn, db: Session = Depends(get_db), _:
     for text in (body.greeting, body.signoff):
         if check_outgoing(text):
             raise HTTPException(422, "Brand text may not promise refunds, discounts or free delivery")
-    b.tone, b.supported_languages, b.allowed_actions = body.tone, body.supported_languages, body.allowed_actions
+    b.tone, b.supported_languages, b.allowed_actions = body.tone, list(dict.fromkeys(body.supported_languages)), list(dict.fromkeys(body.allowed_actions))
     b.greeting, b.signoff = body.greeting.strip(), body.signoff.strip()
     b.voice_calls_enabled = body.voice_calls_enabled
     db.commit()
@@ -691,14 +919,16 @@ def update_brand(brand_id: int, body: BrandIn, db: Session = Depends(get_db), _:
 
 # ------------------------------------------------------------------ logs
 @router.get("/logs")
-def api_logs(limit: int = Query(200, ge=1, le=1000), errors_only: bool = False, db: Session = Depends(get_db)):
+def api_logs(limit: int = Query(200, ge=1, le=1000), errors_only: bool = False, db: Session = Depends(get_db),
+             _: Actor = Depends(require("supervise", record=False))):
+    """Calls to the TMS, for a supervisor. The server's own log is with the hosting account, never in the app."""
     q = select(ApiLog).order_by(desc(ApiLog.id)).limit(limit)
     if errors_only:
         q = q.where((ApiLog.status_code.is_(None)) | (ApiLog.status_code >= 400))
     rows = db.scalars(q).all()
     return [{"id": r.id, "at": iso(r.created_at), "tenant": r.tenant_fingerprint[:8], "method": r.method,
-             "path": r.path, "status": r.status_code, "attempt": r.attempt, "ms": r.duration_ms,
-             "idempotency_key": r.idempotency_key, "replayed": r.replayed, "error": r.error} for r in rows]
+             "path": mask_note(r.path), "status": r.status_code, "attempt": r.attempt, "ms": r.duration_ms,
+             "idempotency_key": r.idempotency_key, "replayed": r.replayed, "error": mask_note(r.error)} for r in rows]
 
 
 # ------------------------------------------------------------------ agent playground
@@ -712,6 +942,23 @@ def understand(body: TextIn):
 
 
 # ------------------------------------------------------------------ evaluation runs
+@router.get("/eval/scenarios")
+def eval_scenarios(search: str | None = None, language: str | None = None, action: str | None = None,
+                   reason: str | None = None, page: Page = 1, page_size: int = Query(20, ge=1, le=100)):
+    """The labelled gold scenarios, read from their file. They are test data: not conversations, not customers."""
+    from app.services.evaluation import load_samples
+    q = (search or "").strip().lower()
+    rows = [r for r in load_samples()
+            if (not language or r["language"] == language) and (not action or r["gold"]["action"] == action)
+            and (not reason or r["reason_code"] == reason)
+            and (not q or q in r["conversation_id"].lower() or q in " ".join(r["customer_turns"]).lower())]
+    return {"total": len(rows), "page": page, "page_size": page_size,
+            "items": [{"id": r["conversation_id"], "language": r["language"], "reason_code": r["reason_code"],
+                       "brand": r.get("brand"), "customer_turns": r["customer_turns"], "expected_action": r["gold"]["action"],
+                       "expected_behaviour": r["gold"].get("expected_behaviour")}
+                      for r in rows[(page - 1) * page_size: page * page_size]]}
+
+
 @router.get("/eval/runs")
 def eval_runs(db: Session = Depends(get_db)):
     runs = db.scalars(select(EvalRun).order_by(desc(EvalRun.id)).limit(20)).all()
@@ -721,7 +968,7 @@ def eval_runs(db: Session = Depends(get_db)):
 
 
 @router.get("/eval/runs/{run_id}")
-def eval_run(run_id: int, db: Session = Depends(get_db)):
+def eval_run(run_id: RowId, db: Session = Depends(get_db)):
     r = db.get(EvalRun, run_id)
     if not r:
         raise HTTPException(404, "Unknown run")
@@ -748,7 +995,8 @@ async def _run_eval(run_id: int, use_llm: bool) -> None:
                               checks=x.checks, transcript=x.transcript))
         run.summary, run.total, run.passed, run.status = summary, summary["total"], summary["passed"], "finished"
     except Exception as exc:  # report, never fake
-        run.status, run.summary = "failed", {"error": str(exc)}
+        log.exception("evaluation run %s failed", run_id)
+        run.status, run.summary = "failed", {"error": type(exc).__name__}  # the text stays in the server's log
     try:
         run.finished_at = utcnow()
         db.commit()
@@ -757,7 +1005,7 @@ async def _run_eval(run_id: int, use_llm: bool) -> None:
 
 
 @router.post("/eval/runs")
-async def start_eval_run(use_llm: bool = False, db: Session = Depends(get_db), _: str = Depends(require_ops_token)):
+async def start_eval_run(use_llm: bool = False, db: Session = Depends(get_db), _: Actor = Depends(require("supervise"))):
     from app.agents.llm import get_provider
     if use_llm and get_provider() is None:
         raise HTTPException(422, "LLM is not configured (ANTHROPIC_API_KEY)")

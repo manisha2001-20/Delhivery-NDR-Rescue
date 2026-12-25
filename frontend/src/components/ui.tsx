@@ -7,7 +7,7 @@ const variants: Record<Variant, string> = {
   primary: 'bg-brand-700 text-white hover:bg-brand-900 disabled:bg-brand-700/50',
   secondary: 'bg-white text-ink border border-line hover:bg-canvas disabled:text-ink-3',
   ghost: 'text-ink-2 hover:bg-canvas hover:text-ink',
-  danger: 'bg-white text-critical border border-critical/30 hover:bg-critical/5',
+  danger: 'bg-white text-[#9b1c1d] border border-critical/30 hover:bg-critical/5',
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; loading?: boolean; size?: 'sm' | 'md' }>(

@@ -112,11 +112,11 @@ stateDiagram-v2
 | **Per-key rate limiter** | A sliding window of 30 calls per 60 s per API key, shared by sync, eval and desk calls. 429 `Retry-After` blocks the window. |
 | **Poll + webhook** | The webhook is accepted, but the TMS team says it drops events, so a poller (every 10 min by default) is the source of truth. Upserts are idempotent on (tenant, ndr_id). |
 | **Multi-tenant by API key** | Each evaluator request brings its own `tms_api_key`. Tenants are keyed by a SHA-256 fingerprint, and the key is stored Fernet-encrypted. |
-| **PII masked in the console by default** | Names, phones and address lines are masked unless the server-checked `X-Ops-Token` is present. Logs pass through a PII filter. |
+| **PII masked in the console by default** | Names, phones and address lines are masked unless the server has checked a staff session or the shared `X-Ops-Token`. Logs pass through a PII filter. |
 
 ## Data model
 
-PostgreSQL in production, SQLite for local runs and tests; the schema is owned by Alembic (`backend/migrations/versions/0001_initial_schema.py`, `0002_channels_delivery_status_voice_calls.py`) and checked against the models by a test.
+PostgreSQL in production, SQLite for local runs and tests; the schema is owned by Alembic (`backend/migrations/versions/0001_initial_schema.py`, `0002_channels_delivery_status_voice_calls.py`, `0003_staff_accounts_audit_erasure.py`, `0004_audit_log_append_only.py`) and checked against the models by a test.
 
 | Table | Holds | Integrity |
 |---|---|---|
@@ -182,7 +182,7 @@ Failure handling: 10 s timeout, one SDK retry with backoff on 429/5xx, then the 
 - **Rate limits:** anonymous clients get 300 reads, 120 writes and 600 evaluation messages per minute each (sliding window, per process). Evaluation messages have their own larger budget because each needs its conversation's secret, and a harness running many conversations in parallel must not be refused half-way. Over the limit: 429 with `Retry-After`. Not limited: the desk token, `/api/health*`, and the signed Meta, Twilio and TMS webhooks. The console polls every 10–15 s, and the browser suite peaked at 135 reads in a minute.
 - **Exports:** CSV cells that a spreadsheet would run as a formula (`=`, `+`, `-`, `@`) are written as text.
 - **Pilot targets:** `/api/metrics/business` reports contact within 30 min, re-attempt success, RTO rate, delivery success, median time to resolve and conversion/response rates from live and WhatsApp conversations only. A figure without source data is NOT_YET_MEASURABLE, never a number. The scheduler re-reads booked shipments from the TMS (10 per run) so a reported delivery reaches the figures.
-- **Auth:** read endpoints are open but masked; anything that reveals PII or changes state needs `X-Ops-Token` (constant-time compare). 10 wrong tokens per client in 5 minutes → 429 for the window; the client is identified as described next.
+- **Auth:** personal accounts with roles, short sessions that can be ended, and an audit log written before each action; the shared `X-Ops-Token` works until it is switched off. What a visitor may read is an explicit list and depends on `PUBLIC_DASHBOARD`: [docs/SECURITY.md](docs/SECURITY.md). 10 wrong tokens per client in 5 minutes → 429 for the window; the client is identified as described next.
 - **Client identity** (`core/security.py`, used by the lockout and the rate limits): Render puts every service behind Cloudflare and its own proxies, so the right-hand `X-Forwarded-For` entries are proxies shared by all visitors; keying on them could put everyone in one bucket. On Render the app uses `CF-Connecting-IP`, which Cloudflare sets and a client cannot supply (a forged one is refused with 403, checked against the public API). An IPv6 client counts as its /64 network. Elsewhere `TRUSTED_PROXY_HOPS=n` takes the n-th `X-Forwarded-For` entry from the right, and with neither the socket address is used.
 
 ## Code map

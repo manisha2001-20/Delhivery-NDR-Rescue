@@ -91,6 +91,7 @@ class Shipment(Base):
     opted_out: Mapped[bool] = mapped_column(Boolean, default=False)
     tms_timeline: Mapped[list] = mapped_column(JSON, default=list)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    erased_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # customer data removed (services/retention.py)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     brand: Mapped[Brand | None] = relationship()
@@ -125,7 +126,7 @@ class Conversation(Base):
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
     shipment_id: Mapped[int] = mapped_column(ForeignKey("shipments.id"), index=True)
     ndr_event_id: Mapped[int | None] = mapped_column(ForeignKey("ndr_events.id"), nullable=True)
-    source: Mapped[str] = mapped_column(String(20), default="live")  # live | eval | simulator | whatsapp
+    source: Mapped[str] = mapped_column(String(20), default="live")  # live | eval | simulator | whatsapp | demo
     channel: Mapped[str] = mapped_column(String(20), default="web", server_default="web")  # web | whatsapp
     state: Mapped[str] = mapped_column(String(30), default="NEW", index=True)
     language: Mapped[str] = mapped_column(String(10), default="en")
@@ -290,3 +291,48 @@ class VoiceCall(Base):
     digits: Mapped[str | None] = mapped_column(String(10), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Staff(Base):
+    """A person of the desk. See services/staff.py."""
+    __tablename__ = "staff"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    username: Mapped[str] = mapped_column(String(40), unique=True)
+    name: Mapped[str] = mapped_column(String(60))
+    role: Mapped[str] = mapped_column(String(20))
+    password_hash: Mapped[str] = mapped_column(String(200))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=True)
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0)
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    password_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class StaffSession(Base):
+    """One sign-in. Only the hash of its token is stored."""
+    __tablename__ = "staff_sessions"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    staff_id: Mapped[int] = mapped_column(ForeignKey("staff.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    previous_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    rotated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))  # without a renewal
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))     # in any case
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AuditLog(Base):
+    """Who did what. Added to, never changed. staff_id is no foreign key: an entry must outlive everything it names."""
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    staff_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actor: Mapped[str] = mapped_column(String(60), index=True)
+    role: Mapped[str] = mapped_column(String(20), default="")
+    action: Mapped[str] = mapped_column(String(80))
+    target: Mapped[str] = mapped_column(String(80), default="")
+    result: Mapped[str] = mapped_column(String(20), default="allowed")
+    detail: Mapped[str] = mapped_column(String(200), default="")
+    request_id: Mapped[str] = mapped_column(String(64), default="")

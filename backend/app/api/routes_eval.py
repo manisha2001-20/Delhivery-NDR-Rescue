@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.text import PlainText
 from app.database.session import get_db
 from app.integrations.tms.client import TmsAuthError, TmsError, TmsUnavailable
 from app.models.entities import Conversation
@@ -16,7 +17,7 @@ router = APIRouter(prefix="/api/eval", tags=["evaluation"])
 
 
 class StartRequest(BaseModel):
-    awb: str = Field(min_length=1, max_length=40)
+    awb: PlainText = Field(min_length=1, max_length=40)
     tms_api_key: str = Field(min_length=1, max_length=200)
 
 
@@ -79,6 +80,8 @@ async def start(req: StartRequest, db: Session = Depends(get_db)):
     from app.models.entities import Shipment, Tenant
     from app.core.security import key_fingerprint
     key = req.tms_api_key.strip()
+    if not key.isascii() or not key.isprintable():  # cannot be sent in a header, so it cannot be a TMS key
+        raise HTTPException(401, "TMS rejected the API key")
     known = db.scalar(select(Tenant.id).where(Tenant.key_fingerprint == key_fingerprint(key))) is not None
     tenant = get_or_create_tenant(db, key, label="eval")
     try:

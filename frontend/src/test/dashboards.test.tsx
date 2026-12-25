@@ -5,7 +5,7 @@ import Analytics from '@/pages/Analytics'
 import AgentPage from '@/pages/Agent'
 import { mockApi, renderAt, resetToasts, respond, type Reply } from './harness'
 import { summary } from './fixtures'
-import type { Breakdowns, Overview as O } from '@/types'
+import type { Breakdowns, DataSummary, Overview as O } from '@/types'
 import { minutes } from '@/lib/format'
 
 beforeAll(() => {
@@ -31,6 +31,11 @@ const br = (over: Partial<Breakdowns> = {}): Breakdowns => ({
 })
 const biz = { scope: 'real', data_source: 'sandbox', real_world: false, conversations: 0, note: 'Connected to the TMS sandbox: these figures describe sandbox traffic, not real-world performance.',
   metrics: [{ key: 'rto_rate', label: 'RTO rate of NDR shipments', value: null, unit: '%', n: 0, target: '< 24 %', status: 'NOT_YET_MEASURABLE', data_required: 'final shipment status', note: '' }] }
+const data: DataSummary = {
+  dataset: { events_in_file: 2000, imported: 1998 }, ndr_events: 2031, shipments: 2031, unique_awbs: 2031,
+  ndrs_by_origin: { dataset: 1998, evaluation: 9, sandbox: 24, live: 0, demo: 0 }, conversations: { operational: 0, simulation: 0, evaluation: 9, demo: 0 },
+  scenarios: { total: 300, last_run: null },
+}
 const overviewRoutes = (extra: Record<string, Reply> = {}) => ({
   'GET /api/metrics/overview': ov(), 'GET /api/metrics/breakdowns': br(), 'GET /api/metrics/business': biz,
   'GET /api/conversations': (r: { params: URLSearchParams }) => ({ total: 1, page: 1, page_size: 8, items: r.params.get('attention') ? [summary({ id: 'c2', awb: 'AWB2', handoff_reason: 'NO_REPLY', state: 'HUMAN_HANDOFF' })] : [summary()] }),
@@ -48,6 +53,76 @@ describe('Overview', () => {
     const pending = screen.getByRole('link', { name: /Pending/ })
     expect(pending.getAttribute('href')).toBe('/conversations?group=pending')
     expect(within(pending).getByText('2')).toBeTruthy()
+  })
+
+  it('simulated and evaluation conversations are never called customers contacted', async () => {
+    for (const scope of ['', 'simulation', 'evaluation', 'demo']) {
+      mockApi(overviewRoutes()); page(<Overview />, scope ? `/?scope=${scope}` : '/')
+      await screen.findByText('Shipments rescued')
+      expect(!!screen.queryByText('Customers contacted'), scope).toBe(!scope); expect(!!screen.queryByText('Conversations opened'), scope).toBe(!!scope)
+      cleanup()
+    }
+  })
+
+  it('customers by default; says why there are none and where the tests are', async () => {
+    const api = mockApi(overviewRoutes({ 'GET /api/data/summary': data, 'GET /api/metrics/overview': ov({ total_ndr: 2022, conversations: 0, not_contacted: 2022, auto_contact: false }) }))
+    page(<Overview />)
+    const note = await screen.findByRole('note', { name: 'About these figures' })
+    expect(note.textContent).toContain('2,022 NDRs have no conversation. Automatic contact is switched off')
+    await waitFor(() => expect(note.textContent).toContain('9 test conversations are kept apart'))
+    for (const p of ['/api/metrics/overview', '/api/metrics/breakdowns']) expect(api.find('GET', p)[0].params.get('scope')).toBe('operational')
+    expect(screen.getByRole('link', { name: /Export CSV/ }).getAttribute('href')).toContain('scope=operational')
+  })
+
+  it('test figures are marked as such and show no customer times or savings', async () => {
+    mockApi(overviewRoutes({ 'GET /api/metrics/overview': ov({ not_contacted: 0, median_minutes_to_resolve: 0 }) }))
+    page(<Overview />, '/?scope=evaluation')
+    expect((await screen.findByRole('note', { name: 'About these figures' })).textContent).toContain('Evaluation conversations, not customers.')
+    expect(screen.getByText('scripted conversations: no customer times').closest('div.rounded-xl')!.textContent).toContain('—') // not "0s"
+    expect(screen.getByText(/no real saving/)).toBeTruthy()
+  })
+
+  it('tells NDR events, shipments, conversations and scenarios apart', async () => {
+    mockApi(overviewRoutes({ 'GET /api/data/summary': data }))
+    page(<Overview />)
+    const fact = async (name: string) => (await screen.findByRole('link', { name })).closest('div')!.textContent
+    expect(await fact('NDR events')).toContain('2,031Failed delivery attempts: 1,998 dataset, 9 evaluation, 24 sandbox. Dataset: 1,998 of 2,000 events imported, 2 missing.')
+    expect(await fact('Shipments')).toContain('2,031 different AWBs')
+    const counts = screen.getByTestId('conversation-counts')
+    expect(counts.textContent).toBe('Total conversations9none with a customerOperational conversations0Simulated demo conversations0Evaluation conversations9')
+    expect(await fact('Evaluation scenarios')).toContain('300Labelled test cases, not customers. Not run on this server yet.')
+  })
+
+  it('counts simulated conversations in the total under their own name, never as operational', async () => {
+    mockApi(overviewRoutes({ 'GET /api/data/summary': { ...data, conversations: { operational: 0, simulation: 2000, evaluation: 0, demo: 0 } } }))
+    page(<Overview />)
+    const counts = await screen.findByTestId('conversation-counts')
+    expect(counts.textContent).toBe('Total conversations2,000none with a customerOperational conversations0Simulated demo conversations2,000Evaluation conversations0')
+    const to = (name: string) => within(counts).getByRole('link', { name }).getAttribute('href')
+    expect([to('Operational conversations'), to('Simulated demo conversations'), to('Evaluation conversations')]).toEqual(['/conversations', '/conversations?scope=simulation', '/conversations?scope=evaluation'])
+  })
+
+  it('a customer conversation counts as one, next to the demo', async () => {
+    mockApi(overviewRoutes({ 'GET /api/data/summary': { ...data, conversations: { operational: 3, simulation: 2000, evaluation: 9, demo: 324 } } }))
+    page(<Overview />)
+    expect((await screen.findByTestId('conversation-counts')).textContent)
+      .toBe('Total conversations2,336Operational conversations3Simulated demo conversations2,000Evaluation conversations9Prepared demo set324')
+  })
+
+  it('real conversations only, all contacted: no notice', async () => {
+    mockApi(overviewRoutes({ 'GET /api/metrics/overview': ov({ not_contacted: 0, auto_contact: true, conversation_sources: { live: 7, whatsapp: 2 } }) }))
+    page(<Overview />)
+    await screen.findByText('2,031')
+    expect(screen.queryByRole('note', { name: 'About these figures' })).toBeNull()
+  })
+
+  it('the tiles open the inbox with the same filters, and the recent list follows the date range', async () => {
+    const api = mockApi(overviewRoutes())
+    page(<Overview />, '/?scope=demo&language=ta&days=7')
+    const pending = await screen.findByRole('link', { name: /Pending/ })
+    const q = new URLSearchParams(pending.getAttribute('href')!.split('?')[1])
+    expect(Object.fromEntries(q)).toEqual({ group: 'pending', scope: 'demo', language: 'ta', days: '7' })
+    await waitFor(() => expect(api.find('GET', '/api/conversations').some((r) => r.params.get('days') === '7' && r.params.get('scope') === 'demo')).toBe(true))
   })
 
   it('no contacts yet: no invented rate', async () => {
@@ -219,5 +294,20 @@ describe('AI agent playground', () => {
     page(<AgentPage />)
     fireEvent.click(screen.getByRole('button', { name: /Understand/ }))
     expect(await screen.findByText('parser crashed')).toBeTruthy()
+  })
+})
+
+describe('Evaluation scenarios', () => {
+  it('lists the gold cases apart from conversations, with search, filters and pages', async () => {
+    const item = { id: 'CONV001', language: 'hi', reason_code: 'ADDRESS_ISSUE', brand: 'Plum', customer_turns: [], expected_action: 'no_reply', expected_behaviour: null }
+    const api = mockApi({ 'GET /api/config': {}, 'GET /api/eval/runs': [], 'GET /api/eval/scenarios': { total: 300, page: 1, page_size: 10, items: [item] } })
+    const asked = () => Object.fromEntries(api.find('GET', '/api/eval/scenarios').at(-1)!.params)
+    page(<Analytics />)
+    expect(await screen.findByText('300 scenarios · page 1 of 30')).toBeTruthy()
+    expect(screen.getByText('(never replies)')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Next scenarios' }))
+    await waitFor(() => expect(asked().page).toBe('2'))
+    fireEvent.change(screen.getByLabelText('Expected action'), { target: { value: 'rto' } })
+    await waitFor(() => expect(asked()).toMatchObject({ page: '1', action: 'rto' }))
   })
 })

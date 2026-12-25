@@ -103,7 +103,10 @@ def main():
         print(f"   {k:<9} {v['accuracy']:>5}%  (n={v['n']})")
     weak = {k: v for k, v in summary["checks"].items() if v["rate"] < 100}
     print("   checks below 100%:", weak or "none")
-    print(f"   LLM cost: ${summary['llm_cost_usd']}  per rescue: Rs {summary['llm_cost_inr_per_rescue']}")
+    if summary["llm_calls"]:
+        print(f"   LLM cost: ${summary['llm_cost_usd']} for {summary['llm_calls']} calls, per rescue: Rs {summary['llm_cost_inr_per_rescue']}")
+    else:
+        print(f"   LLM cost: no paid model was called, so there is no cost to divide by the {summary['rescued']} rescues; messages and hosting are not counted")
     print(f"Phrasing set 1 (regression) : {ho['passed']}/{ho['total']} ({ho['accuracy']}%) single-message intent+slot")
     for k, v in sorted(ho["per_language"].items()):
         print(f"   {k:<9} {v['accuracy']:>5}%  (n={v['n']})")

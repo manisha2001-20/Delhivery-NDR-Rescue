@@ -437,6 +437,7 @@ def fits(t: str, proposal: str) -> bool:
 
 # Everything a confirmation may consist of. A write needs a message made of these words only.
 _CONSENT_WORDS = frozenset("""
+sab सब டன்
 yes yeah yep yup ya yea correct right ok okay okk confirm confirmed sure go ahead proceed do it that that's this it's its is
 please thanks thank you fine good great perfect sounds looks all works work for with me us i we agree agreed absolutely definitely
 certainly of course exactly alright cool sir madam mam ma'am very so and the my then just return cancel cancellation back send take parcel order

@@ -3,7 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { CheckCircle2, CircleAlert, CircleMinus, KeyRound, PackagePlus, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, opsToken } from '@/lib/api'
+import { api, can, opsToken } from '@/lib/api'
+import { useSession } from '@/lib/session'
+import { SignIn } from '@/components/signin'
 import type { AppConfig, HealthCheck } from '@/types'
 import { Button, Card, ErrorBox, Input, PageHeader, Select, Spinner } from '@/components/ui'
 import { dateTime, LANG_LABEL, REASON_LABEL } from '@/lib/format'
@@ -16,6 +18,7 @@ export default function SettingsPage() {
   const nav = useNavigate()
   const [token, setToken] = useState(opsToken.get())
   const [hasToken, setHasToken] = useState(!!opsToken.get())
+  const me = useSession()
   const cfg = useQuery({ queryKey: ['config'], queryFn: () => api.get<AppConfig>('/api/config') })
   const health = useQuery({ queryKey: ['health-full'], queryFn: () => api.get<HealthCheck>('/api/health'), refetchInterval: 15_000 })
   const sync = useQuery({ queryKey: ['sync'], queryFn: () => api.get<SyncStatus>('/api/sync/status'), refetchInterval: (q) => (q.state.data?.running ? 2000 : 15000) })
@@ -44,7 +47,10 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Settings" subtitle="Desk access, TMS sync and the sandbox simulator." />
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Desk access" subtitle="The ops token is checked by the server. Without it the console is read-only and customer details are masked.">
+        <Card title="Desk access" subtitle="Rights are checked by the server. Without an account the console is read-only and customer details are masked.">
+          <SignIn />
+          {!me && c?.shared_token !== false && <>
+          <p className="border-t border-line px-4 pt-3 text-xs text-ink-3">Or, until everybody has an account, the shared token. It does not tell who acted.</p>
           <form className="flex gap-2 p-4" onSubmit={(e) => { e.preventDefault(); check.mutate() }}>
             <div className="relative flex-1">
               <KeyRound className="absolute top-2.5 left-3 size-4 text-ink-3" />
@@ -54,6 +60,7 @@ export default function SettingsPage() {
             {hasToken && <Button type="button" onClick={() => { opsToken.set(''); setToken(''); setHasToken(false); qc.invalidateQueries(); toast('Locked') }}>Lock</Button>}
           </form>
           {hasToken && <p className="flex items-center gap-1.5 px-4 pb-4 text-xs text-[#006c10]"><CheckCircle2 className="size-3.5" />Desk actions enabled in this browser</p>}
+          </>}
         </Card>
         <Card title="TMS sync" subtitle="Polls every open NDR page (respecting the rate limit), imports new events and contacts each new customer once.">
           <div className="space-y-3 p-4 text-sm">
@@ -65,7 +72,7 @@ export default function SettingsPage() {
                 {sync.data.last_error && <><dt className="text-ink-3">Error</dt><dd className="text-[#9b1c1d]">{sync.data.last_error}</dd></>}
               </dl>
             )}
-            <Button onClick={() => runSync.mutate()} loading={runSync.isPending || sync.data?.running} disabled={!hasToken}><RefreshCw className="size-3.5" />Sync now</Button>
+            <Button onClick={() => runSync.mutate()} loading={runSync.isPending || sync.data?.running} disabled={!can('supervise')}><RefreshCw className="size-3.5" />Sync now</Button>
           </div>
         </Card>
         <Card title="Sandbox simulator" subtitle="Creates a real NDR in the TMS sandbox and starts the conversation, so you can play the customer.">
@@ -80,7 +87,7 @@ export default function SettingsPage() {
               <option value="web">Web chat (simulator)</option>
               <option value="whatsapp" disabled={!(cfg.data?.whatsapp_configured && cfg.data?.pilot_phone_set)}>WhatsApp to my pilot phone</option>
             </Select>
-            <Button variant="primary" type="submit" loading={sandbox.isPending} disabled={!hasToken}><PackagePlus className="size-3.5" />Create NDR</Button>
+            <Button variant="primary" type="submit" loading={sandbox.isPending} disabled={!can('supervise')}><PackagePlus className="size-3.5" />Create NDR</Button>
             {!(cfg.data?.whatsapp_configured && cfg.data?.pilot_phone_set) && (
               <p className="w-full text-xs text-ink-3">WhatsApp option: needs the WHATSAPP_* settings and PILOT_TEST_PHONE (your own number) on the server. Customers' numbers are never used for tests.</p>
             )}
@@ -102,7 +109,7 @@ export default function SettingsPage() {
           )}
         </Card>
         <Card title="System health" subtitle="Live from /api/health: database, integrations and request latency" className="lg:col-span-2">
-          {health.isError ? <ErrorBox error={health.error} /> : !health.data ? <Spinner /> : <HealthGrid h={health.data} />}
+          {health.isError ? <ErrorBox error={health.error} /> : !health.data ? <Spinner /> : !health.data.checks.tms ? <p className="p-4 text-sm text-ink-2">API {health.data.status}. Details of the integrations are shown after sign-in.</p> : <HealthGrid h={health.data} />}
         </Card>
       </div>
     </>

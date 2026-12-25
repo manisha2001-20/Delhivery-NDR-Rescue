@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Download, FlaskConical, Info } from 'lucide-react'
 import { toast } from 'sonner'
-import { api, apiUrl, opsToken } from '@/lib/api'
+import { api, apiUrl, can, saveCsv } from '@/lib/api'
+import { Scenarios } from '@/components/scenarios'
 import type { AppConfig, EvalRunSummary, EvalSummary } from '@/types'
 import { Button, Card, Empty, ErrorBox, Kpi, PageHeader, Select, Spinner } from '@/components/ui'
 import { BarList, ChartCard, RateBars } from '@/components/charts'
@@ -45,10 +46,10 @@ export default function Analytics() {
               </Select>
             )}
             {sel != null && run.data?.status === 'finished' && (
-              <a href={apiUrl(`/api/eval/runs/${sel}/results.csv`)} download className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium hover:bg-canvas"><Download className="size-4" aria-hidden />Results CSV</a>
+              <a href={apiUrl(`/api/eval/runs/${sel}/results.csv`)} onClick={saveCsv} download className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-line bg-white px-3 text-sm font-medium hover:bg-canvas"><Download className="size-4" aria-hidden />Results CSV</a>
             )}
-            <Button variant="primary" onClick={() => start.mutate(false)} loading={start.isPending} disabled={!opsToken.get()}><FlaskConical className="size-3.5" />Run evaluation</Button>
-            {cfg.data?.llm_enabled && <Button onClick={() => start.mutate(true)} disabled={!opsToken.get()}>Run with LLM assist</Button>}
+            <Button variant="primary" onClick={() => start.mutate(false)} loading={start.isPending} disabled={!can('supervise')}><FlaskConical className="size-3.5" />Run evaluation</Button>
+            {cfg.data?.llm_enabled && <Button onClick={() => start.mutate(true)} disabled={!can('supervise')}>Run with LLM assist</Button>}
           </>
         }
       />
@@ -57,7 +58,7 @@ export default function Analytics() {
         <span>Each sample is replayed end to end against an in-memory copy of the TMS rules, and scored on the outcome and on what was actually written (date and slot, address and pincode, prepaid, RTO, opt-out, no extra writes, no promises, reply language, no PII sent to the LLM). The rule parser was built while looking at these samples, so treat this as an upper bound. The test suite also holds unseen phrasings.</span>
       </div>
       {runs.isError ? <ErrorBox error={runs.error} /> : runs.isLoading ? <Spinner /> : !runs.data?.length ? (
-        <Card><Empty title="No evaluation runs yet" hint="Enter the ops token in Settings, then click Run evaluation. It takes about 30 seconds." icon={<FlaskConical className="size-5" />} /></Card>
+        <Card><Empty title="No evaluation runs yet" hint="Sign in as a supervisor in Settings, then click Run evaluation. It takes about 30 seconds." icon={<FlaskConical className="size-5" />} /></Card>
       ) : !run.data ? <Spinner /> : run.data.status === 'running' ? <Card><Spinner label="Replaying 300 conversations…" /></Card> : !s ? (
         <Card><ErrorBox error={new Error(`Run ${run.data.status}`)} /></Card>
       ) : (
@@ -66,7 +67,7 @@ export default function Analytics() {
             <Kpi label="Fully correct conversations" tone="good" value={`${s.overall_accuracy}%`} hint={`${s.passed} of ${s.total}, all checks passed`} icon={<FlaskConical className="size-4" />} />
             <Kpi label="Outcome accuracy" value={`${s.outcome_accuracy}%`} hint="right final action" icon={<FlaskConical className="size-4" />} />
             <Kpi label="No false promises" value={`${s.checks.no_false_promises?.rate ?? '—'}%`} hint="refund, discount, free delivery" icon={<FlaskConical className="size-4" />} />
-            <Kpi label="LLM cost per rescue" value={s.llm_cost_inr_per_rescue == null ? '₹0' : `₹${s.llm_cost_inr_per_rescue}`} hint={`${s.nlu} · ${s.rescued} rescues · ${dateTime(run.data.finished_at)}`} icon={<FlaskConical className="size-4" />} />
+            <Kpi label="LLM cost per rescue" value={s.llm_cost_inr_per_rescue == null ? '₹0' : `₹${s.llm_cost_inr_per_rescue}`} hint={`${s.llm_cost_usd ? s.nlu : "no paid model called"} · ${s.rescued} rescues · ${dateTime(run.data.finished_at)}`} icon={<FlaskConical className="size-4" />} />
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             <ChartCard title="Accuracy by language" subtitle="Share of conversations passing every check"
@@ -116,6 +117,7 @@ export default function Analytics() {
           </Card>
         </div>
       )}
+      <Scenarios />
     </>
   )
 }

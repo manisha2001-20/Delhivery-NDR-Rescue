@@ -9,7 +9,7 @@ Vercel (static React console) ──HTTPS──▶ Render web service (Docker, F
 
 ## Current status
 
-**Verified on 23 Dec 2026 (read only):** console https://ndr-rescue-console.vercel.app and API https://ndr-rescue-api.onrender.com both answer; `scripts/deploy_check.py` 13/13; browser workflows in `READ_ONLY=1` mode 10 passed, 7 skipped, 0 issues. These checks ran against commit 654fcab. Later commits include security fixes (see [READINESS_REPORT.md](READINESS_REPORT.md)) and count as deployed only when `/api/health` reports their `commit`. To deploy: API first (Render deploys on push to `main`), then the console (`vercel --prod` in `frontend/`). No database migration is needed. Two effects of this version: evaluation conversation ids now carry a secret, so evaluator conversations started before it cannot be continued with their old bare ids (start them again; the same AWB and key return a working id). Anonymous clients are limited to 300 reads, 120 writes and 600 evaluation messages a minute (optional `READ_RATE_LIMIT_PER_MINUTE`, `WRITE_RATE_LIMIT_PER_MINUTE`, `EVAL_MESSAGE_RATE_LIMIT_PER_MINUTE`; 0 turns a limit off). Clients are told apart by Cloudflare's `CF-Connecting-IP`, switched on automatically by Render's own `RENDER` variable; no new setting is needed.
+**Verified on 24 Dec 2026 (read only):** console https://ndr-rescue-console.vercel.app and API https://ndr-rescue-api.onrender.com both run commit `37480bf`; `scripts/deploy_check.py` 15/15; browser workflows in `READ_ONLY=1` mode 11 passed, 6 skipped, 0 issues; no accessibility violations. Later commits count as deployed only when `/api/health` reports their `commit`. To deploy: API first (Render deploys on push to `main`), then the console (`vercel --prod` in `frontend/`). That version needed no database migration; the next one does, see "Releasing the version with staff accounts". Two effects of this version: evaluation conversation ids now carry a secret, so evaluator conversations started before it cannot be continued with their old bare ids (start them again; the same AWB and key return a working id). Anonymous clients are limited to 300 reads, 120 writes and 600 evaluation messages a minute (optional `READ_RATE_LIMIT_PER_MINUTE`, `WRITE_RATE_LIMIT_PER_MINUTE`, `EVAL_MESSAGE_RATE_LIMIT_PER_MINUTE`; 0 turns a limit off). Clients are told apart by Cloudflare's `CF-Connecting-IP`, switched on automatically by Render's own `RENDER` variable; no new setting is needed.
 
 From this version, `/api/health` reports the deployed commit (`commit`, from Render's `RENDER_GIT_COMMIT`). After a deployment, `python scripts/deploy_check.py --api ... --web ... --commit <sha>` confirms that the API runs that commit. Versions up to 654fcab do not report a commit.
 
@@ -46,11 +46,12 @@ TMS calls logged in production during verification: 258 × 200, 21 × 500 (sandb
 | `CORS_ORIGINS` | owner, in the dashboard | `https://ndr-rescue-console.vercel.app` |
 | `ANTHROPIC_API_KEY` | owner | empty: Claude fallback off |
 | `TRUSTED_PROXY_HOPS`, `LOG_FORMAT`, `VOICE_PROVIDER`, `AUTO_CONTACT_NEW_NDRS` | blueprint | `1`, `json`, `simulated`, `false` |
+| `PUBLIC_DASHBOARD`, `LEGACY_DESK_TOKEN`, `RETENTION_DAYS`, `DATABASE_SSLMODE`, `RUN_MIGRATIONS` | optional, not set | defaults: demo view, shared token on, nothing erased, migrations at start. For real customers: [SECURITY.md](SECURITY.md) section 5 |
 | `VITE_API_URL` (Vercel, production) | Vercel project | `https://ndr-rescue-api.onrender.com`, baked in at build time |
 
 ### Deployment limitations
 - Free web service sleeps after 15 minutes idle; the first request then takes up to about a minute (observed: 24 s).
-- Free PostgreSQL expires 30 days after creation (around 21 Jan 2027), then 14 days of grace before Render deletes it. Upgrade before a long-lived demo.
+- Free PostgreSQL expires 30 days after creation (around 21 Jan 2027; the exact date is on the database's page in Render), then 14 days of grace before Render deletes it. Upgrade before a long-lived demo.
 - The console was deployed with the Vercel CLI, so pushes to GitHub do not redeploy it until the repository is connected in Vercel (Settings → Git, Root Directory `frontend`).
 - Render application logs were not read by the verification scripts (no dashboard access from the build machine).
 - Claude, WhatsApp and Twilio are not configured in production.
@@ -63,6 +64,58 @@ TMS calls logged in production during verification: 258 × 200, 21 × 500 (sandb
 | Vercel Hobby | $0 | Enough for the console |
 
 Prices from third-party summaries in December 2026; confirm on render.com/pricing before upgrading.
+
+**Before a release that contains a migration:** run `scripts/backup_db.py` (backup, proof of restore, rehearsal of the migration; [SECURITY.md](SECURITY.md) section 4). Render's own rollback button is not enough after migration 0003: see "Going back" in [SECURITY.md](SECURITY.md) section 4. `scripts/deploy_check.py` reads the dashboard as a visitor: with `PUBLIC_DASHBOARD=off` its two dashboard checks fail, as they should.
+
+### Releasing the version with staff accounts (migrations 0003 and 0004)
+Rehearsed on PostgreSQL 16 and 18 with the code of the version before. Order matters.
+
+1. **Backup:** `scripts/backup_db.py` must end with "every existing row unchanged".
+2. **API first.** Push to `main`; Render builds and starts the API, which migrates the database in one transaction. The console before this version keeps working against it. The new console does not work against the old API, whose CORS rules refuse the sign-in header.
+3. **Check:** `/api/health` shows the new commit and revision `0004`; `/api/logs` without signing in answers 401; `/api/metrics/overview` counts no evaluation conversations; `scripts/deploy_check.py`.
+4. **Console:** deploy `frontend/` on Vercel. No new variable.
+5. **Accounts:** unlock with `OPS_TOKEN`, open Team & Audit, add the first administrator, sign in, choose a password, add the others.
+6. **Restricted database user:** as the owner, `scripts/db_roles.sql`. In `render.yaml` change `DATABASE_URL` to `sync: false` (otherwise the next sync brings the owner back) and push; then in the dashboard set `DATABASE_URL` to the internal address with user `ndr_app`, and `RUN_MIGRATIONS=false`. Check: `/api/health` is 200, a desk action works, and no session of the API uses the owner.
+7. **Then, each on its own:** `DATABASE_SSLMODE=require`; `LEGACY_DESK_TOKEN=false`. Leave `PUBLIC_DASHBOARD` unset for the labelled demo view; `off` closes the console to visitors.
+
+Keep `SECRET_KEY` and `TMS_API_KEY` as they are: with another secret the stored TMS keys of evaluators cannot be read, with another key the console no longer owns its shipments.
+
+**Going back** (rehearsed on 25 December 2026 on PostgreSQL 18 with a restored copy and the code of `37480bf`). All database steps use the owner's address, given through the environment (`DATABASE_URL`; `PGHOST`, `PGUSER`, `PGPASSWORD`, `PGSSLMODE=require` for `pg_dump` and `psql`), never typed into a command.
+
+1. **Export accounts and audit log**, to a folder outside the repository: `pg_dump --data-only --column-inserts -t staff -t audit_log > accounts_audit.sql`. The file holds password hashes: treat it like a backup. Sessions are not exported; people sign in again.
+2. **Remove the two migrations**, straight after step 1: in `backend/`, `python -m alembic downgrade 0002`. Every other table keeps its rows, STOP requests included. From here until step 4 is done the running new version answers with errors.
+3. **Mark everybody who said STOP** (below).
+4. In Render: Rollback to the deploy before. In Vercel: Instant Rollback. `/api/health` shows revision `0002`.
+5. **Releasing again later:** after the migration to `0004` and before anybody creates an account: `psql -1 -v ON_ERROR_STOP=1 -f accounts_audit.sql`.
+
+**If data is damaged:** restore the backup into a *new*, empty database (`scripts/backup_db.py --restore`). STOP requests made after the backup are not in it, so *before* the API starts on it: copy the rows of `opt_outs` from the damaged database by (`tenant_id`, `phone_hash`), without `id`, `ON CONFLICT DO NOTHING`, and then mark everybody who said STOP (below). Conversations written after the backup exist only in the damaged database: keep it. Then change `DATABASE_URL`. Keep `SECRET_KEY`, or the hashes no longer match. Do not go back once a customer has been erased.
+
+**Mark everybody who said STOP.** The version `37480bf` asks the STOP list only when a conversation starts. A conversation that is already open would go on after a STOP it does not know, so set both marks it does look at. Run it again after a STOP while the old version is in use:
+
+```sql
+BEGIN;
+UPDATE shipments s SET opted_out = true WHERE NOT s.opted_out AND EXISTS (
+  SELECT 1 FROM opt_outs o LEFT JOIN customers c ON c.id = s.customer_id
+  WHERE o.tenant_id = s.tenant_id AND o.phone_hash IN ('awb:' || s.awb, c.phone_hash));
+UPDATE conversations v SET state = 'OPTED_OUT' FROM shipments s
+  WHERE s.id = v.shipment_id AND s.opted_out AND v.state <> 'OPTED_OUT';
+COMMIT;
+```
+
+### The free database ends around 21 January 2027
+Its first record is from 22 December 2026, 15:05 UTC; Render's free databases stop 30 days after creation and are deleted 14 days later. The exact date is in the dashboard. Choices, checked on 24 December 2026:
+
+| | Render, paid (smallest) | Neon, free | Render, new free database |
+|---|---|---|---|
+| Cost | About $6 a month plus storage | None | None |
+| Move | None, upgrade in place | Restore a backup, change `DATABASE_URL` | Restore a backup; only one free database at a time, so the old one must be gone first |
+| Fits | Same server | PostgreSQL 18, Singapore, 1 GB (we use 12 MB). 100 compute hours, 400 real hours at the smallest size | Same version, private network |
+| Weak point | Costs money | Sleeps after 5 minutes; traffic goes over the internet (`sslmode=verify-full`); no guarantee of availability | The way back is gone during the move; ends again after 30 days |
+| Interruption (estimate) | Short | 10 to 20 minutes without writes | 20 to 40 minutes |
+
+Supabase's free projects pause after a week without use and hold 500 MB; Aiven may switch an unused free server off.
+
+**Moving to another PostgreSQL:** (1) create the empty database; (2) suspend the API, so that nothing is written; (3) `scripts/backup_db.py`; (4) `--restore <file>` with `RESTORE_DATABASE_URL`; it must end with "identical"; (5) change `DATABASE_URL`, resume; (6) `scripts/deploy_check.py --compare`. `render.yaml` must no longer take `DATABASE_URL` from the old database, or the next sync brings it back. Way back until the old one ends: its address again. Do it by 10 January, with a trial restore before.
 
 ## 1. Backend and database on Render
 1. In the Render dashboard: **New → Blueprint**, pick this repository. Render reads `render.yaml` and proposes `ndr-rescue-api` (Docker web service, Singapore) and `ndr-rescue-db` (PostgreSQL).
@@ -102,10 +155,10 @@ Most of them are automated: `python scripts/deploy_check.py --api <api> --web <c
 | # | Check | Expect |
 |---|---|---|
 | 1 | `GET <api>/api/health/live` | 200 (the first call after idle can take ~1 min on the free plan) |
-| 2 | `GET <api>/api/health` | 200, `database.dialect = postgresql`, `revision = 0002` |
+| 2 | `GET <api>/api/health` | 200, `database.dialect = postgresql`, `revision = 0004` |
 | 3 | `python scripts/live_smoke.py --api <api>` | 9/9 against the sandbox through the evaluation endpoints |
 | 4 | Open the Vercel URL | Overview loads with data, no CORS errors in the browser console |
-| 5 | Settings → paste `OPS_TOKEN` → Unlock | "Desk actions enabled"; System health shows PostgreSQL 0002 |
+| 5 | Settings → paste `OPS_TOKEN` → Unlock | "Desk actions enabled"; System health shows PostgreSQL 0004 |
 | 6 | Settings → Create NDR, then reply as the customer | The conversation reaches the TMS write; the shipment timeline shows it |
 | 7 | `curl -I <api>/api/health/live` | `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `X-Request-ID` |
 | 8 | A write without the token | 401 |

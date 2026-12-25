@@ -77,3 +77,39 @@ export function minutes(m: number | null | undefined) {
 }
 
 export const inr = (n: number) => '₹' + n.toLocaleString('en-IN', { maximumFractionDigits: 2 })
+
+/** How a conversation was started. Only live and whatsapp are customers of the connected TMS. */
+export const SOURCE_LABEL: Record<string, string> = {
+  live: 'Sync or desk', whatsapp: 'WhatsApp', simulator: 'Demo (simulated)', eval: 'Evaluation API (test)', demo: 'Demo record',
+}
+
+/** Where an NDR record came from. */
+export const ORIGIN_LABEL: Record<string, string> = {
+  dataset: 'Dataset', evaluation: 'Evaluation', sandbox: 'Sandbox', live: 'Live', demo: 'Demo',
+}
+export const ORIGIN_HINT: Record<string, string> = {
+  dataset: 'One of the 2,000 NDR events of the challenge pack, read from the TMS sandbox',
+  evaluation: 'Created for a test and opened through the evaluation API',
+  sandbox: 'Created on request in the TMS sandbox',
+  live: 'From a real TMS',
+  demo: 'Prepared demo record',
+}
+export const SCOPE_LABEL: Record<string, string> = { operational: 'Operational', simulation: 'Demo (simulated)', evaluation: 'Evaluation', demo: 'Prepared demo set' }
+
+/** Where an NDR stands, from its import to its end. */
+export const WORKFLOW_LABEL: Record<string, string> = {
+  NDR_DETECTED: 'NDR detected', AWAITING_CONTACT: 'Awaiting contact', AWAITING_RESPONSE: 'Awaiting customer response',
+  CONVERSATION_STARTED: 'Conversation started', RESOLVED: 'Resolved', RTO_CONFIRMED: 'RTO confirmed', ESCALATED: 'Escalated', OPTED_OUT: 'Opted out',
+}
+/** The latest entry of a shipment's timeline, in plain words. */
+export const ACTION_LABEL: Record<string, string> = {
+  IMPORTED: 'Imported from the TMS', CONTACTED: 'First message', CUSTOMER_MESSAGE: 'Customer wrote, agent answered', REMINDER: 'Reminder',
+  HANDOFF: 'Handed to the desk', HUMAN_TAKEOVER: 'Desk took over', HUMAN_MESSAGE: 'Desk replied', AI_RESUMED: 'Back to the agent',
+  SUPPRESSED: 'Not contacted: opted out',
+}
+export const WRITE_LABEL: Record<string, string> = { succeeded: 'confirmed', failed: 'refused', pending: 'not confirmed yet' }
+export const NEXT_LABEL: Record<string, string> = {
+  contact_customer: 'Contact the customer', send_reminder: 'Send the one reminder if silent', hand_to_desk: 'Hand to the desk if silent',
+  wait_for_reply: 'Wait for the reply', wait_for_confirmation: 'Wait for a clear yes', answer_customer: 'Answer the customer',
+  desk_reply: 'Desk replies', never_contact: 'Never contact again', blocked: 'Nothing: not allowed to start', none: 'Nothing: finished',
+}

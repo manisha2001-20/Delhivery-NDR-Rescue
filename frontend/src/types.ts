@@ -1,5 +1,8 @@
 export type Overview = {
   total_ndr: number
+  not_contacted?: number  // absent on an API older than this console
+  auto_contact?: boolean
+  conversation_sources?: Record<string, number>
   conversations: number
   contacted: number
   resolved: number
@@ -17,6 +20,81 @@ export type Overview = {
   ai_cost_inr_per_rescue: number | null
   llm_handled_messages: number
   status_groups: Partial<Record<StatusGroup, number>>
+}
+
+export type Origin = 'dataset' | 'evaluation' | 'sandbox' | 'live' | 'demo'
+export type Scope = 'operational' | 'simulation' | 'evaluation' | 'demo'
+export type Part = Exclude<Scope, 'demo'>
+
+/** The latest TMS write of a conversation, with what the TMS really answered. */
+export type Writeback = { type: string; status: string; http_status: number | null; attempts: number; error: string | null; at?: string | null }
+export type LastMessage = { text: string; at: string | null; sender: string } | null
+
+export type DataSummary = {
+  dataset: { events_in_file: number | null; imported: number }
+  ndr_events: number
+  shipments: number
+  unique_awbs: number
+  ndrs_by_origin: Record<Origin, number>
+  conversations: Record<Scope, number>
+  scenarios: { total: number | null; last_run: { id: number; passed: number; total: number } | null }
+}
+
+export type WorkflowStatus =
+  | 'NDR_DETECTED' | 'AWAITING_CONTACT' | 'AWAITING_RESPONSE' | 'CONVERSATION_STARTED'
+  | 'RESOLVED' | 'RTO_CONFIRMED' | 'ESCALATED' | 'OPTED_OUT'
+
+/** How many eligible NDRs have a simulated demo conversation. */
+export type Coverage = {
+  shipments: number; eligible: number; ineligible: number; ineligible_by_reason: Record<string, number>
+  conversations: number; completed: number; pending: number; escalated: number
+  covered: number; percent: number | null; eligible_without_demo: number; invalid: number; duplicates: number
+}
+
+export type WorkflowSummary = {
+  coverage?: Coverage  // absent on an API older than this console
+  shipments: number
+  matched_to_ndr: number
+  connected: Record<Part, number>
+  conversations: Record<Part, number>
+  writebacks: Record<Part, { succeeded: number; failed: number; pending: number }>
+  without_conversation: number
+  eligible: number
+  eligible_by_reason: Record<string, number>
+  blocked: Record<string, number>
+  statuses: Record<Part, Record<WorkflowStatus, number>>
+  links: Record<string, number>  // problems: each should be 0
+}
+
+/** What the agent would do next. Reading it sends nothing. */
+export type WorkflowPlan = {
+  status: WorkflowStatus
+  eligible: boolean
+  blocked_by: string | null
+  blocked_reason: string | null
+  next_action: string
+  due_at: string | null
+  message_preview: string | null
+  language: string
+  offers: string[]
+  starts: 'automatic' | 'desk' | null
+  channels: { web_chat: boolean; whatsapp: boolean; voice: boolean }
+  limits: { reminders: number; unclear_answers: number; voice_calls: number }
+  simulation?: { allowed: boolean; reason: string | null }
+  conversation?: { id: string; scope: Scope } | null
+  customer_message?: LastMessage
+  agent_message?: LastMessage
+  writeback?: Writeback | null
+}
+
+export type Scenario = {
+  id: string
+  language: string
+  reason_code: string
+  brand: string | null
+  customer_turns: string[]
+  expected_action: string
+  expected_behaviour: string | null
 }
 
 export type StatusGroup = 'pending' | 'escalated' | 'resolved'
@@ -58,6 +136,17 @@ export type ShipmentRow = {
   mode: string | null
   outcome: string | null
   source: string
+  origin?: Origin  // absent on an API older than this console, like those below
+  eligible?: boolean
+  scope?: Scope | null
+  customer_message?: LastMessage
+  agent_message?: LastMessage
+  writeback?: Writeback | null
+  workflow?: WorkflowStatus
+  blocked_by?: string | null
+  next_action?: string
+  latest_action?: { kind: string; at: string | null }
+  tms_status?: string
   opted_out: boolean
   updated_at: string | null
 }
@@ -107,6 +196,8 @@ export type ConversationDetail = {
   id: string
   state: string
   mode: 'ai' | 'human'
+  owner?: string | null  // who took it over; only for the desk
+  owner_is_you?: boolean
   outcome: string | null
   language: string
   source: string
@@ -128,12 +219,16 @@ export type ConversationDetail = {
     city: string
     opted_out: boolean
     customer: string
+    ndr_id?: string | null  // absent on an API older than this console
+    attempt_no?: number | null
     reason_code: string
     courier_remark: string
     attempted_at: string
   }
   messages: ChatMessage[]
   voice_calls?: VoiceCallRow[]
+  scope?: Scope
+  actions?: (Writeback & { id: number; created_at?: string | null; completed_at?: string | null })[]
   timeline: TimelineItem[]
   pii_revealed: boolean
 }
@@ -187,6 +282,8 @@ export type ApiLogRow = {
 }
 
 export type AppConfig = {
+  public_view?: 'masked' | 'demo' | 'off'
+  shared_token?: boolean
   llm_enabled: boolean
   llm_model: string | null
   tms_base_url: string
@@ -254,6 +351,7 @@ export type HealthCheck = {
   version: string
   checks: {
     database: { ok: boolean; dialect?: string; revision?: string | null; latency_ms?: number; error?: string }
+    // what follows, and `requests`, only for people who signed in; see Settings
     tms: { configured: boolean; base_url: string; rate_limit_per_minute: number }
     llm: { enabled: boolean; model: string | null; circuit: 'open' | 'closed'; disabled_reason?: string | null; last_error?: string | null; config_problems?: string[] }
     whatsapp: { configured: boolean; allowlist_size: number; config_problems?: string[] }

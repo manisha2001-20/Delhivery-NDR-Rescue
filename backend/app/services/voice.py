@@ -33,6 +33,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.phones import to_e164_india
+from app.core.security import same_secret
+from app.agents.templates import reply_language
 from app.models.entities import Brand, Conversation, NdrEvent, Shipment, VoiceCall, utcnow
 
 log = logging.getLogger("voice")
@@ -128,7 +130,7 @@ def twilio_signature_ok(url: str, params: dict, signature: str | None) -> bool:
         return False
     payload = url + "".join(k + str(params[k]) for k in sorted(params))
     digest = base64.b64encode(hmac.new(token.encode(), payload.encode(), hashlib.sha1).digest()).decode()
-    return hmac.compare_digest(digest, signature)
+    return same_secret(signature, digest)
 
 
 def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, now: datetime,
@@ -137,7 +139,9 @@ def consent_block(db: Session, conv: Conversation | None, shipment: Shipment, no
     brand = db.get(Brand, shipment.brand_id) if shipment.brand_id else None
     if brand is not None and not brand.voice_calls_enabled:
         return "brand has voice calls turned off"
-    if shipment.opted_out or (conv is not None and conv.state == "OPTED_OUT"):
+    from app.services.conversations import said_stop
+
+    if said_stop(db, conv, shipment):
         return "customer opted out"
     if conv is not None and (conv.context or {}).get("no_calls"):
         return "customer asked not to be called"
@@ -162,7 +166,9 @@ async def request_call(db: Session, conv: Conversation | None, shipment: Shipmen
     if provider is None:
         return None
     now = now or utcnow()
+    from app.services.brands import settings_of
     from app.services.conversations import recipient_phone
+    language = reply_language(language, settings_of(shipment.brand).languages)
     s = get_settings()
     # Reserve the attempt under a lock, then dial outside it. Without this, two requests at the same moment
     # (two desk clicks, or the job and a click) both counted the same attempts and both dialled, so the
@@ -193,7 +199,8 @@ async def request_call(db: Session, conv: Conversation | None, shipment: Shipmen
         try:
             call.status, call.external_id = await provider.place_call(call, phone)
         except Exception as exc:  # optional service: never break the conversation
-            call.status, call.error = "failed", str(exc)[:300]
+            # the provider's own answer is worded above; any other error may name an address or an account
+            call.status, call.error = "failed", str(exc)[:300] if type(exc) is RuntimeError else type(exc).__name__
             log.warning("voice call failed: %s", type(exc).__name__)
     label = {"simulated": "simulated: no call placed", "blocked": f"not called: {call.error}"}.get(call.status,
                                                                                                    call.status)

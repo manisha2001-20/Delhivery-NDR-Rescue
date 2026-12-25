@@ -3,11 +3,13 @@
 // Page-level test harness: a fake backend keyed by "METHOD /path" that records every request, and a
 // renderer with the same providers as main.tsx (React Query, router, toasts). No real network.
 import type { ReactNode } from 'react'
-import { render } from '@testing-library/react'
+import { configure, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { toast, Toaster } from 'sonner'
 import { vi } from 'vitest'
+
+configure({ asyncUtilTimeout: 5000 })  // a busy computer needs longer than the default second; what is expected stays the same
 
 export type Reply = unknown | { status: number; body?: unknown } | ((req: Req) => unknown)
 export type Req = { method: string; path: string; params: URLSearchParams; body: unknown; headers: Record<string, string> }

@@ -17,6 +17,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -254,28 +255,28 @@ class TmsClient:
         return None
 
     async def get_shipment(self, awb: str) -> dict:
-        return (await self.request("GET", f"/v1/shipments/{awb}")).data
+        return (await self.request("GET", f"/v1/shipments/{_seg(awb)}")).data
 
     async def check_pincode(self, pincode: str) -> dict:
-        return (await self.request("GET", f"/v1/pincodes/{pincode}")).data
+        return (await self.request("GET", f"/v1/pincodes/{_seg(pincode)}")).data
 
     async def reattempt(self, awb: str, date: str, slot: str, note: str, *, idempotency_key: str) -> TmsResponse:
-        return await self.request("POST", f"/v1/shipments/{awb}/reattempt",
+        return await self.request("POST", f"/v1/shipments/{_seg(awb)}/reattempt",
                                   json={"date": date, "slot": slot, "note": note}, idempotency_key=idempotency_key)
 
     async def update_address(self, awb: str, address: dict, *, idempotency_key: str) -> TmsResponse:
-        return await self.request("POST", f"/v1/shipments/{awb}/address", json=address, idempotency_key=idempotency_key)
+        return await self.request("POST", f"/v1/shipments/{_seg(awb)}/address", json=address, idempotency_key=idempotency_key)
 
     async def set_prepaid(self, awb: str, *, idempotency_key: str) -> TmsResponse:
-        return await self.request("POST", f"/v1/shipments/{awb}/payment-mode", json={"mode": "prepaid"},
+        return await self.request("POST", f"/v1/shipments/{_seg(awb)}/payment-mode", json={"mode": "prepaid"},
                                   idempotency_key=idempotency_key)
 
     async def confirm_rto(self, awb: str, reason: str, *, idempotency_key: str) -> TmsResponse:
-        return await self.request("POST", f"/v1/shipments/{awb}/rto", json={"reason": reason},
+        return await self.request("POST", f"/v1/shipments/{_seg(awb)}/rto", json={"reason": reason},
                                   idempotency_key=idempotency_key)
 
     async def opt_out(self, awb: str, *, idempotency_key: str) -> TmsResponse:
-        return await self.request("POST", f"/v1/shipments/{awb}/opt-out", json={}, idempotency_key=idempotency_key)
+        return await self.request("POST", f"/v1/shipments/{_seg(awb)}/opt-out", json={}, idempotency_key=idempotency_key)
 
     async def register_webhook(self, url: str, *, idempotency_key: str) -> TmsResponse:
         return await self.request("POST", "/v1/webhooks", json={"url": url}, idempotency_key=idempotency_key)
@@ -299,6 +300,11 @@ async def create_tenant(name: str, base_url: str | None = None,
             await asyncio.sleep(0.5 * 2 ** attempt)
         r.raise_for_status()
         return r.json()
+
+
+def _seg(value: str) -> str:
+    """One segment of a path: a value with "/" or ".." in it must not reach another endpoint."""
+    return quote(str(value), safe="").replace("..", "%2E%2E")
 
 
 def _safe_json(resp: httpx.Response) -> Any:
