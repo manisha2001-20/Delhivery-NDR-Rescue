@@ -13,7 +13,7 @@ Status of every requirement, with the evidence an evaluator can check. Last upda
 | Operations console (M5) | **Implemented + tested**: 32/32 browser workflows, no axe-core WCAG 2.1 AA violations |
 | Safety (M6) | **Implemented + tested** |
 | Discovery (M1) | Done: [discovery.md](discovery.md) |
-| PostgreSQL + migrations | **Implemented + tested** on PostgreSQL 18.4 (10,353 tests) and 16.2 (10,210 at the time), migrations up/down/up |
+| PostgreSQL + migrations | **Implemented + tested** on PostgreSQL 18.4 (10,363 tests) and 16.2 (10,210 at the time), migrations up/down/up |
 | Evaluation harness (G1), brand settings (G2) | **Implemented + tested** |
 | Claude fallback | **Mock-tested, not live.** Failure path live-tested against the real endpoint (rejected key). Not configured in production (`/api/health`: llm disabled). Accuracy with a real key: **pending** (needs a key and credits) |
 | WhatsApp Business Cloud API | **Mock-tested, not live.** Credential check reaches the real Graph API. Not configured in production (`/api/health`: whatsapp not configured). Real message: **pending** (needs a Meta app; the deployment now exists for the webhook) |
@@ -187,7 +187,7 @@ Each gap was shown by a failing test first (`backend/tests/test_m5_m6.py`), then
 | An AI answer under way could overwrite a takeover; two agents could act on the same conversation | A takeover waits for the answer; one owner at a time, a supervisor may step in |
 | The sync status showed the raw error text | The kind of error only |
 
-**Checks on this version (25 Dec 2026).** Backend 10,353 passed on SQLite and on PostgreSQL 18.4 (95% coverage), 0 failed, 0 skipped; fresh copy of the files to be published 5,278 passed, 0 skipped; console 183, types and build clean; browser workflows 32/32, security steps 18/18, 17/17 role steps with the restricted database user; no accessibility violations on 24 views; 42 dashboard figures equal to plain SQL; on a restored production backup the overview shows 0 customers contacted and 9 evaluation conversations. These are local results. They hold for the public site only once `/api/health` there reports revision `0004`.
+**Checks on this version (25 Dec 2026).** Backend 10,363 passed on SQLite and on PostgreSQL 18.4 (95% coverage), 0 failed, 0 skipped; fresh copy of the files to be published 5,288 passed, 0 skipped; console 187, dashboard figures 34/34 in a browser, types and build clean; browser workflows 32/32, security steps 18/18, 17/17 role steps with the restricted database user; no accessibility violations on 24 views; 42 dashboard figures equal to plain SQL; on a restored production backup the overview shows 0 customers contacted and 9 evaluation conversations. These are local results. They hold for the public site only once `/api/health` there reports revision `0004`.
 
 ## Defect fixes before that (25 Dec 2026)
 

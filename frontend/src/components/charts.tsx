@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from 'react'
 import { Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { BarChart3, Table2 } from 'lucide-react'
-import { Card, Empty } from './ui'
+import { Card, Empty, Pill, Spinner } from './ui'
 import { cn } from '@/lib/format'
 
 const S1 = 'var(--color-series-1)'
@@ -12,13 +12,20 @@ const S3 = 'var(--color-series-3)'
 const INK2 = '#555b66'
 const GRID = '#eef0f3'
 
-export function ChartCard({ title, subtitle, table, children, empty }: { title: string; subtitle?: string; table: { columns: string[]; rows: (string | number)[][] }; children: ReactNode; empty?: boolean }) {
+/** Why a chart has nothing to draw. Loading and a failed request are not the same as no data. */
+export type ChartState = { loading?: boolean; failed?: boolean; title?: string; hint?: ReactNode }
+
+/** `kind` names test data on the chart itself, so a screenshot of one chart cannot pass for customer results. */
+export function ChartCard({ title, subtitle, table, children, empty, state, kind }: {
+  title: string; subtitle?: string; table: { columns: string[]; rows: (string | number)[][] }; children: ReactNode; empty?: boolean; state?: ChartState; kind?: string
+}) {
   const [asTable, setAsTable] = useState(false)
   return (
     <Card
       title={title}
       subtitle={subtitle}
-      action={
+      action={<div className="flex shrink-0 items-center gap-1">
+        {kind && <Pill className="border-warning/40 bg-warning/10 text-[#5c3d00]">{kind}</Pill>}
         <button
           onClick={() => setAsTable((v) => !v)}
           className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-ink-2 hover:bg-canvas"
@@ -27,15 +34,17 @@ export function ChartCard({ title, subtitle, table, children, empty }: { title: 
           {asTable ? <BarChart3 className="size-3.5" /> : <Table2 className="size-3.5" />}
           {asTable ? 'Chart' : 'Table'}
         </button>
-      }
+      </div>}
     >
-      {empty ? (
-        <Empty title="No data yet" hint="This fills in as conversations run." />
+      {state?.failed ? (
+        <Empty title="Could not be loaded" hint="The server did not answer. This is not a zero: the page tries again by itself." />
+      ) : state?.loading ? <Spinner /> : empty ? (
+        <Empty title={state?.title || 'No data yet'} hint={state?.hint || 'This fills in as conversations run.'} />
       ) : asTable ? (
         <div className="max-h-72 overflow-auto px-4 py-3 scroll-thin">
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-left text-xs text-ink-3">{table.columns.map((c) => <th key={c} className="pb-2 font-medium">{c}</th>)}</tr>
+              <tr className="text-left text-xs text-ink-3">{table.columns.map((c) => <th key={c} scope="col" className="pb-2 font-medium">{c}</th>)}</tr>
             </thead>
             <tbody>
               {table.rows.map((r, i) => (
@@ -53,7 +62,7 @@ export function ChartCard({ title, subtitle, table, children, empty }: { title: 
   )
 }
 
-function TooltipBox({ active, payload, label, suffix = '' }: { active?: boolean; payload?: { name: string; value: number; color: string }[]; label?: string; suffix?: string }) {
+function TooltipBox({ active, payload, label, suffix = '' }: { active?: boolean; payload?: { name: string; value: number; color: string; payload?: { note?: string } }[]; label?: string; suffix?: string }) {
   if (!active || !payload?.length) return null
   return (
     <div className="rounded-lg border border-line bg-white px-3 py-2 text-xs shadow-lg">
@@ -64,12 +73,13 @@ function TooltipBox({ active, payload, label, suffix = '' }: { active?: boolean;
           {p.name}: <span className="font-medium text-ink tabular-nums">{p.value}{suffix}</span>
         </div>
       ))}
+      {payload[0].payload?.note && <div className="mt-1 text-ink-3">{payload[0].payload.note}</div>}
     </div>
   )
 }
 
 /** Horizontal bars, one hue (magnitude). Values are direct-labelled; hover shows the exact figure. */
-export function BarList({ data, suffix = '', height }: { data: { name: string; value: number }[]; suffix?: string; height?: number }) {
+export function BarList({ data, suffix = '', height, unit = 'Conversations' }: { data: { name: string; value: number }[]; suffix?: string; height?: number; unit?: string }) {
   const h = height ?? Math.max(140, data.length * 34 + 20)
   return (
     <ResponsiveContainer width="100%" height={h}>
@@ -78,7 +88,7 @@ export function BarList({ data, suffix = '', height }: { data: { name: string; v
         <XAxis type="number" hide domain={[0, 'dataMax']} />
         <YAxis type="category" dataKey="name" width={150} tick={{ fontSize: 12, fill: INK2 }} axisLine={false} tickLine={false} />
         <Tooltip cursor={{ fill: 'rgba(37,125,224,.06)' }} content={<TooltipBox suffix={suffix} />} />
-        <Bar isAnimationActive={false} dataKey="value" name="Count" fill={S1} radius={[0, 4, 4, 0]} maxBarSize={18}>
+        <Bar isAnimationActive={false} dataKey="value" name={unit} fill={S1} radius={[0, 4, 4, 0]} maxBarSize={18}>
           <LabelList dataKey="value" position="right" formatter={(v: unknown) => `${v}${suffix}`} style={{ fontSize: 11, fill: INK2 }} />
         </Bar>
       </BarChart>
@@ -87,7 +97,7 @@ export function BarList({ data, suffix = '', height }: { data: { name: string; v
 }
 
 /** Vertical bars for a rate per category (single series), with a neutral fill for n < 3. */
-export function RateBars({ data, height = 220 }: { data: { name: string; value: number; n: number }[]; height?: number }) {
+export function RateBars({ data, height = 220 }: { data: { name: string; value: number; n: number; note?: string }[]; height?: number }) {
   return (
     <ResponsiveContainer width="100%" height={height}>
       <BarChart data={data} margin={{ left: 0, right: 8, top: 18, bottom: 0 }} barCategoryGap="28%">
@@ -105,12 +115,12 @@ export function RateBars({ data, height = 220 }: { data: { name: string; value: 
 }
 
 /** Up to three series over time on one axis (counts). Legend + crosshair tooltip. */
-export function TrendChart({ data }: { data: { day: string; contacted: number; rescued: number; rto?: number }[] }) {
+export function TrendChart({ data, first = 'Contacted' }: { data: { day: string; contacted: number; rescued: number; rto?: number }[]; first?: string }) {
   const hasRto = data.some((d) => d.rto !== undefined)
   return (
     <div>
       <div className="flex gap-4 px-3 pb-1 text-xs text-ink-2">
-        <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S1 }} />Contacted</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S1 }} />{first}</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S2 }} />Rescued</span>
         {hasRto && <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 rounded" style={{ background: S3 }} />RTO</span>}
       </div>
@@ -120,9 +130,9 @@ export function TrendChart({ data }: { data: { day: string; contacted: number; r
           <XAxis dataKey="day" padding={{ left: 24, right: 24 }} tick={{ fontSize: 11, fill: INK2 }} axisLine={false} tickLine={false} />
           <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: INK2 }} axisLine={false} tickLine={false} width={34} />
           <Tooltip cursor={{ stroke: '#c7ccd4', strokeWidth: 1 }} content={<TooltipBox />} />
-          <Line isAnimationActive={false} type="monotone" dataKey="contacted" name="Contacted" stroke={S1} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S1 }} activeDot={{ r: 5 }} />
-          <Line isAnimationActive={false} type="monotone" dataKey="rescued" name="Rescued" stroke={S2} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S2 }} activeDot={{ r: 5 }} />
-          {hasRto && <Line isAnimationActive={false} type="monotone" dataKey="rto" name="RTO" stroke={S3} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S3 }} activeDot={{ r: 5 }} />}
+          <Line isAnimationActive={false} type="linear" dataKey="contacted" name={first} stroke={S1} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S1 }} activeDot={{ r: 5 }} />
+          <Line isAnimationActive={false} type="linear" dataKey="rescued" name="Rescued" stroke={S2} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S2 }} activeDot={{ r: 5 }} />
+          {hasRto && <Line isAnimationActive={false} type="linear" dataKey="rto" name="RTO" stroke={S3} strokeWidth={2} dot={{ r: 4, strokeWidth: 2, stroke: '#fff', fill: S3 }} activeDot={{ r: 5 }} />}
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -130,7 +140,7 @@ export function TrendChart({ data }: { data: { day: string; contacted: number; r
 }
 
 /** Conversion funnel: one hue, each step labelled with its count and its share of the first step. */
-export function Funnel({ data }: { data: { step: string; value: number }[] }) {
+export function Funnel({ data, first = 'Contacted' }: { data: { step: string; value: number }[]; first?: string }) {
   const top = data[0]?.value || 0
   return (
     <ol className="space-y-2.5 px-3 py-1">
@@ -140,13 +150,13 @@ export function Funnel({ data }: { data: { step: string; value: number }[] }) {
         return (
           <li key={d.step}>
             <div className="mb-1 flex items-baseline justify-between text-xs">
-              <span className="font-medium text-ink">{d.step}</span>
+              <span className="font-medium text-ink">{i ? d.step : first}</span>
               <span className="text-ink-2 tabular-nums">
                 <span className="font-semibold text-ink">{d.value.toLocaleString('en-IN')}</span>
-                {i > 0 && <> · {pct}% of contacted{prev !== null && ` · ${prev}% of previous`}</>}
+                {i > 0 && <> · {pct}% of {first.toLowerCase()}{prev !== null && ` · ${prev}% of previous`}</>}
               </span>
             </div>
-            <div className="h-2.5 rounded-full bg-canvas" role="img" aria-label={`${d.step}: ${d.value}`}>
+            <div className="h-2.5 rounded-full bg-canvas" role="img" aria-label={`${i ? d.step : first}: ${d.value}`}>
               <div className="h-2.5 rounded-full" style={{ width: `${Math.max(pct, d.value ? 2 : 0)}%`, background: S1 }} />
             </div>
           </li>

@@ -195,6 +195,71 @@ describe('Overview', () => {
     expect(screen.queryByText('Pilot targets', { exact: true })).toBeNull()
   })
 
+  it('one switch chooses the kind of conversation for every figure, list and export', async () => {
+    const api = mockApi(overviewRoutes({ 'GET /api/data/summary': data }))
+    page(<Overview />)
+    const kinds = await screen.findByRole('group', { name: 'Conversations counted' })
+    await waitFor(() => expect(within(kinds).getAllByRole('button').map((x) => x.textContent)).toEqual(['Operational0', 'Demo (simulated)0', 'Evaluation9']))
+    expect(within(kinds).getByRole('button', { name: /Operational/ }).getAttribute('aria-pressed')).toBe('true')
+    fireEvent.click(within(kinds).getByRole('button', { name: /Evaluation/ }))
+    await waitFor(() => expect(loc()).toBe('/?scope=evaluation'))
+    await waitFor(() => {
+      for (const p of ['/api/metrics/overview', '/api/metrics/breakdowns']) expect(api.find('GET', p).at(-1)!.params.get('scope'), p).toBe('evaluation')
+      expect(api.find('GET', '/api/conversations').slice(-2).map((r) => r.params.get('scope'))).toEqual(['evaluation', 'evaluation'])
+    })
+    expect(new URL(screen.getByRole('link', { name: /Export CSV/ }).getAttribute('href')!).searchParams.get('scope')).toBe('evaluation')
+    // every chart says what it shows, also when only the chart is on a screenshot
+    for (const title of ['Daily activity', 'Conversion funnel', 'Rescue rate by language', 'Time to resolution', 'Conversation outcomes', 'Failure reasons'])
+      expect(within((await screen.findByText(title)).closest('section')!).getByText('Evaluation'), title).toBeTruthy()
+  })
+
+  const none = br({ funnel: [{ step: 'Contacted', value: 0 }], by_language: {}, by_brand: {}, daily: [], outcomes: {}, resolution_time: [], escalation_reasons: {} })
+  const chart = (title: string) => within(screen.getByText(title).closest('section')!)
+  it('no customers yet, a filter without a match, loading and a failed request read differently', async () => {
+    mockApi(overviewRoutes({ 'GET /api/metrics/breakdowns': none, 'GET /api/metrics/overview': ov({ conversations: 0 }) }))
+    page(<Overview />)
+    await screen.findByText('Daily activity')
+    for (const t of ['Daily activity', 'Conversion funnel', 'Rescue rate by language', 'Time to resolution', 'Conversation outcomes', 'Why conversations escalate', 'Brand performance'])
+      expect(await chart(t).findByText('No customer conversations yet'), t).toBeTruthy()
+    cleanup()
+    mockApi(overviewRoutes({ 'GET /api/metrics/breakdowns': none }))
+    page(<Overview />, '/?language=ta')
+    await screen.findByText('Daily activity')
+    expect(await chart('Daily activity').findByText('Nothing matches these filters')).toBeTruthy()
+    cleanup()
+    mockApi(overviewRoutes({ 'GET /api/metrics/breakdowns': respond(503, { detail: 'x' }) }))
+    page(<Overview />)
+    await screen.findByText('Daily activity')
+    expect(await chart('Daily activity').findByText('Could not be loaded')).toBeTruthy()
+    expect(await chart('Brand performance').findByText('Could not be loaded')).toBeTruthy()
+    expect(screen.queryByText('No customer conversations yet')).toBeNull()
+  })
+
+  it('the export says how many rows it has, and explains itself instead of saving an empty file', async () => {
+    mockApi(overviewRoutes({ 'GET /api/conversations': { total: 9, page: 1, page_size: 8, items: [] } }))
+    page(<Overview />)
+    expect(await screen.findByRole('link', { name: /Export CSV · 9 rows/ })).toBeTruthy()
+    cleanup()
+    const empty = { 'GET /api/conversations': { total: 0, page: 1, page_size: 8, items: [] }, 'GET /api/data/summary': data }
+    mockApi(overviewRoutes({ ...empty, 'GET /api/metrics/overview': ov({ conversations: 0 }) }))
+    page(<Overview />)
+    await screen.findByRole('group', { name: 'Conversations counted' }); await screen.findByText('Total conversations')
+    expect(fireEvent.click(await screen.findByRole('link', { name: /Export CSV · 0 rows/ }))).toBe(false) // the download is stopped
+    expect(await screen.findByText(/No customer conversations yet: there is nothing to export\. Choose another kind/)).toBeTruthy()
+    cleanup(); resetToasts()
+    mockApi(overviewRoutes(empty)) // customers exist, but a visitor may not see them
+    page(<Overview />)
+    fireEvent.click(await screen.findByRole('link', { name: /Export CSV · 0 rows/ }))
+    expect(await screen.findByText('Sign in to export conversations with customers.')).toBeTruthy()
+  })
+
+  it('the desk list follows the filters like everything else', async () => {
+    const api = mockApi(overviewRoutes())
+    page(<Overview />, '/?brand=Wakefit&days=7')
+    await screen.findByText('2,031')
+    await waitFor(() => expect(Object.fromEntries(api.find('GET', '/api/conversations').find((r) => r.params.get('attention'))!.params)).toMatchObject({ brand: 'Wakefit', days: '7', scope: 'operational' }))
+  })
+
   it('a metrics failure is shown, not a blank page', async () => {
     mockApi(overviewRoutes({ 'GET /api/metrics/overview': respond(503, { detail: 'database unreachable' }) }))
     page(<Overview />)

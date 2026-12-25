@@ -10,6 +10,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.agents import agent as A
+from app.agents.dates import IST
 from app.core.config import get_settings
 from app.agents.templates import LANGS
 from app.models.entities import (Action, Brand, Conversation, LlmUsage, Message, NdrEvent, Shipment, VoiceCall,
@@ -112,8 +113,7 @@ def overview(db: Session, source: Filters | str | None = None) -> dict:
     rescued = [c for c in convs if c.outcome in RESCUE_OUTCOMES]
     rto = [c for c in convs if c.outcome == "rto"]
     resolved = [c for c in convs if c.state in (A.RESOLVED, A.RTO_CONFIRMED, A.OPTED_OUT, A.CLOSED)]
-    pending = [c for c in convs if c.state in ACTIVE_STATES]
-    handoffs = [c for c in convs if c.state == A.HUMAN_HANDOFF or c.mode == "human"]
+    groups = Counter(status_group(c) for c in convs)  # each conversation is in one group: the tiles, cards and tables agree
     durations = [m for m in (_minutes(c) for c in convs) if m is not None]
     decided = len(rescued) + len(rto)
     s = get_settings()
@@ -137,16 +137,36 @@ def overview(db: Session, source: Filters | str | None = None) -> dict:
         "rescue_rate_of_decided": round(100 * len(rescued) / decided, 1) if decided else None,
         "avg_minutes_to_resolve": round(sum(durations) / len(durations), 1) if durations else None,
         "median_minutes_to_resolve": round(median(durations), 1) if durations else None,
-        "pending": len(pending),
-        "human_handoffs": len(handoffs),
+        "pending": groups["pending"],
+        "human_handoffs": groups["escalated"],
         "opted_out": sum(1 for c in convs if c.state == A.OPTED_OUT),
         "rto_cost_avoided_inr": [len(rescued) * RTO_COST_INR[0], len(rescued) * RTO_COST_INR[1]],
         "ai_cost_inr": round(cost_inr, 2),
         "ai_cost_inr_per_rescue": round(cost_inr / len(rescued), 2) if rescued else None,
         "llm_handled_messages": db.scalar(select(func.count(LlmUsage.id)).where(LlmUsage.conversation_id.in_(ids)))
         if ids else 0,
-        "status_groups": dict(Counter(status_group(c) for c in convs)),
+        "status_groups": dict(groups),
     }
+
+
+def _table_counts(c: Conversation) -> list[str]:
+    """What one conversation adds to a row of the language, reason and brand tables; the same rules as the overview."""
+    group = status_group(c)
+    return ["total"] + [name for name, counts in (
+        ("contacted", c.last_agent_at is not None), ("rescued", c.outcome in RESCUE_OUTCOMES), ("rto", c.outcome == "rto"),
+        ("opted_out", c.state == A.OPTED_OUT), ("pending", group == "pending"), ("escalated", group == "escalated")) if counts]
+
+
+def _daily(convs: list[Conversation]) -> list[dict]:
+    """Conversations by the day in India they were opened, with how they ended. A day without any is a zero, not a gap."""
+    days: dict = defaultdict(Counter)
+    for c in convs:
+        days[as_utc(c.created_at).astimezone(IST).date()].update(_table_counts(c))
+    if not days:
+        return []
+    first, last = min(days), max(days)
+    return [{"day": d.isoformat(), **{k: days[d][k] if d in days else 0 for k in ("contacted", "rescued", "rto", "escalated")}}
+            for d in (first + timedelta(days=i) for i in range((last - first).days + 1))]
 
 
 def breakdowns(db: Session, source: Filters | str | None = None) -> dict:
@@ -158,46 +178,36 @@ def breakdowns(db: Session, source: Filters | str | None = None) -> dict:
     by_lang: dict[str, Counter] = defaultdict(Counter)
     by_reason: dict[str, Counter] = defaultdict(Counter)
     by_brand: dict[str, Counter] = defaultdict(Counter)
-    daily: dict[str, Counter] = defaultdict(Counter)
     brands = {b.id: b.name for b in db.scalars(select(Brand)).all()}
     shipments = {s.id: s for s in db.scalars(select(Shipment).where(Shipment.id.in_({c.shipment_id for c in convs}))).all()} if convs else {}
     for c in convs:
         n = ndrs.get(c.ndr_event_id)
-        bucket = "rescued" if c.outcome in RESCUE_OUTCOMES else (c.outcome or ("pending" if c.state in ACTIVE_STATES else c.state.lower()))
-        by_lang[c.language][bucket] += 1
-        by_lang[c.language]["total"] += 1
+        counts = _table_counts(c)
+        by_lang[c.language].update(counts)
         if n:
-            by_reason[n.reason_code][bucket] += 1
-            by_reason[n.reason_code]["total"] += 1
+            by_reason[n.reason_code].update(counts)
         sh = shipments.get(c.shipment_id)
-        bname = brands.get(sh.brand_id, "?") if sh else "?"
-        by_brand[bname]["total"] += 1
-        by_brand[bname][bucket] += 1
-        day = as_utc(c.created_at).date().isoformat()
-        daily[day]["contacted"] += 1
-        if c.outcome in RESCUE_OUTCOMES:
-            daily[day]["rescued"] += 1
-        if c.outcome == "rto":
-            daily[day]["rto"] += 1
-        if status_group(c) == "escalated":
-            daily[day]["escalated"] += 1
-    outcomes = Counter(c.outcome or "open" for c in convs)
+        by_brand[brands.get(sh.brand_id, "?") if sh else "?"].update(counts)
+    outcomes = Counter(c.outcome or ("opt_out" if c.state == A.OPTED_OUT else "open") for c in convs)
     states = Counter(c.state for c in convs)
     actions = Counter(f"{a.type}:{a.status}" for a in db.scalars(
         select(Action).where(Action.conversation_id.in_([c.id for c in convs]))).all()) if convs else Counter()
     mins_by_lang: dict[str, list[float]] = defaultdict(list)
+    mins_by_reason: dict[str, list[float]] = defaultdict(list)
     mins_by_brand: dict[str, list[float]] = defaultdict(list)
     for c in convs:
         m = _minutes(c)
         if m is None:
             continue
         mins_by_lang[c.language].append(m)
+        if c.ndr_event_id in ndrs:
+            mins_by_reason[ndrs[c.ndr_event_id].reason_code].append(m)
         sh = shipments.get(c.shipment_id)
         mins_by_brand[brands.get(sh.brand_id, "?") if sh else "?"].append(m)
-    for table, mins in ((by_lang, mins_by_lang), (by_brand, mins_by_brand)):
+    for table, mins in ((by_lang, mins_by_lang), (by_reason, mins_by_reason), (by_brand, mins_by_brand)):
         for k, v in table.items():
-            contacted = v["total"]
-            v["rescue_rate"] = round(100 * v.get("rescued", 0) / contacted, 1) if contacted else 0
+            contacted = v.get("contacted", 0)
+            v["rescue_rate"] = round(100 * v.get("rescued", 0) / contacted, 1) if contacted else None
             v["median_minutes"] = round(median(mins[k]), 1) if mins.get(k) else None
     edges = [(5, "< 5 min"), (30, "5–30 min"), (120, "30 min–2 h"), (1440, "2–24 h"), (float("inf"), "> 24 h")]
     resolution = Counter()
@@ -222,7 +232,7 @@ def breakdowns(db: Session, source: Filters | str | None = None) -> dict:
         ],
         "status_groups": dict(Counter(status_group(c) for c in convs)),
         "resolution_time": [{"bucket": lbl, "value": resolution.get(lbl, 0)} for _, lbl in edges],
-        "escalation_reasons": dict(Counter(c.handoff_reason or "desk takeover" for c in convs
+        "escalation_reasons": dict(Counter(c.handoff_reason or "desk_takeover" for c in convs
                                            if status_group(c) == "escalated")),
         "delivery_status": dict(delivery),
         "voice_calls": dict(voice_calls),
@@ -231,7 +241,7 @@ def breakdowns(db: Session, source: Filters | str | None = None) -> dict:
         "by_language": {k: dict(v) for k, v in by_lang.items()},
         "by_reason": {k: dict(v) for k, v in by_reason.items()},
         "by_brand": {k: dict(v) for k, v in by_brand.items()},
-        "daily": [{"day": d, **v} for d, v in sorted(daily.items())],
+        "daily": _daily(convs),
         "outcomes": dict(outcomes),
         "states": dict(states),
         "actions": dict(actions),

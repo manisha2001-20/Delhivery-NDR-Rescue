@@ -354,7 +354,8 @@ def report_conversations(f: "metrics.Filters" = Depends(metric_filters), db: Ses
                      c.language, c.channel, c.source, c.state, metrics.status_group(c), c.outcome or "",
                      c.handoff_reason or "", as_utc(c.created_at).isoformat(),
                      as_utc(c.resolved_at).isoformat() if c.resolved_at else "", round(m, 1) if m is not None else "", scope_of(c.source), n.ndr_id if n else ""])
-    return _csv("ndr_conversations.csv", ["conversation_id", "awb", "brand", "reason", "language", "channel", "source",
+    name = f"ndr_conversations_{f.scope or f.source or 'all'}.csv"  # the kind is in the name too: a test export is never taken for customers
+    return _csv(name, ["conversation_id", "awb", "brand", "reason", "language", "channel", "source",
                                           "state", "status_group", "outcome", "escalation_reason", "started_at",
                                           "resolved_at", "minutes_to_resolve", "scope", "ndr_id"], rows)
 
@@ -381,7 +382,7 @@ def report_breakdown(dimension: str, f: "metrics.Filters" = Depends(metric_filte
     data = metrics.breakdowns(db, f)[key]
     cols = ["total", "rescued", "rto", "pending", "rescue_rate", "median_minutes"]
     return _csv(f"ndr_by_{dimension}.csv", [dimension[:-1]] + cols,
-                [[k] + [v.get(c, 0) if v.get(c) is not None else "" for c in cols] for k, v in sorted(data.items())])
+                [[k] + ["" if v.get(c, 0) is None else v.get(c, 0) for c in cols] for k, v in sorted(data.items())])
 
 
 @router.get("/eval/runs/{run_id}/results.csv")

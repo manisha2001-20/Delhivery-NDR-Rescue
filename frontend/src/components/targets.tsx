@@ -18,7 +18,7 @@ export function StatusPill({ status }: { status: TargetStatus }) {
  *  they describe sandbox traffic and the card says so. A metric without data shows no number. */
 export function TargetsCard({ data }: { data: BusinessTargets }) {
   return (
-    <Card title="Pilot targets" subtitle={data.real_world ? `From ${data.conversations} live conversations` : data.note}>
+    <Card title="Pilot targets" subtitle={data.real_world ? `From ${data.conversations} live conversations` : `Customer conversations only (${data.conversations.toLocaleString('en-IN')} so far), whichever kind is chosen above. ${data.note}`}>
       {/* scrolls sideways on a phone: focusable so keyboard users can scroll it too */}
       <div className="overflow-x-auto rounded-md focus-visible:outline-2 focus-visible:outline-brand-600" tabIndex={0} role="region" aria-label="Pilot targets table">
         <table className="w-full text-sm">
@@ -40,7 +40,7 @@ export function TargetsCard({ data }: { data: BusinessTargets }) {
                 <td className="py-2 pr-3 text-ink-2">{m.target ?? '—'}</td>
                 <td className="py-2 pr-3"><StatusPill status={m.status} /></td>
                 <td className="py-2 pr-4 text-xs text-ink-3">
-                  {m.status === 'NOT_YET_MEASURABLE' ? <>Needs {m.data_required}</> : <>{m.n.toLocaleString('en-IN')} records</>}
+                  {m.status === 'NOT_YET_MEASURABLE' ? <>Needs {m.data_required}</> : <>{m.n.toLocaleString('en-IN')} {m.n === 1 ? 'record' : 'records'}</>}
                   {m.note && <div>{m.note}</div>}
                 </td>
               </tr>

@@ -71,7 +71,7 @@ Prices from third-party summaries in December 2026; confirm on render.com/pricin
 Rehearsed on PostgreSQL 16 and 18 with the code of the version before. Order matters.
 
 1. **Backup:** `scripts/backup_db.py` must end with "every existing row unchanged".
-2. **API first.** Push to `main`; Render builds and starts the API, which migrates the database in one transaction. The console before this version keeps working against it. The new console does not work against the old API, whose CORS rules refuse the sign-in header.
+2. **API first.** Push to `main`; Render builds and starts the API, which migrates the database in one transaction. The console before this version keeps working against it, except its Settings page, which crashes on the shorter public health answer until the new console is published. The new console does not work against the old API, whose CORS rules refuse the sign-in header.
 3. **Check:** `/api/health` shows the new commit and revision `0004`; `/api/logs` without signing in answers 401; `/api/metrics/overview` counts no evaluation conversations; `scripts/deploy_check.py`.
 4. **Console:** deploy `frontend/` on Vercel. No new variable.
 5. **Accounts:** unlock with `OPS_TOKEN`, open Team & Audit, add the first administrator, sign in, choose a password, add the others.

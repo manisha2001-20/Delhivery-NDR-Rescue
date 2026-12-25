@@ -36,7 +36,7 @@ This is a **simulation**: the real agent and the real TMS sandbox, but nobody is
 | AI | Deterministic multilingual rule parser; Claude `claude-opus-5-6` via the Anthropic Python SDK (structured JSON output) as fallback |
 | Channels | WhatsApp Business Cloud API (Graph API), Twilio Programmable Voice, web chat |
 | Console | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query, Recharts |
-| Tests | pytest (10,353, 95% line coverage), Vitest + Testing Library (183, 88% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
+| Tests | pytest (10,363, 95% line coverage), Vitest + Testing Library (187, 88% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
 | Hosting | Render (Docker web service + PostgreSQL), Vercel (static console) |
 
 ## What it does
@@ -54,7 +54,7 @@ This is a **simulation**: the real agent and the real TMS sandbox, but nobody is
 ## Results (measured on 22–24 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
 | What | Result |
 |---|---|
-| Automated backend tests (`cd backend && pytest`) | **10,353 passed on SQLite and on PostgreSQL 18.4**, 0 failed, 0 skipped; **95% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 5,278 of them, 0 skipped: the evaluation sets are not published |
+| Automated backend tests (`cd backend && pytest`) | **10,363 passed on SQLite and on PostgreSQL 18.4**, 0 failed, 0 skipped; **95% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 5,278 of them, 0 skipped: the evaluation sets are not published |
 | Requirements traceability | **45 requirements** (33 from the brief, kick-off and pilot pack; 12 derived for safety, bonus and reporting): all 45 implemented and tested, 0 missing; live parts that need credentials are marked blocked, and the pilot targets are measured but **not yet measurable** without live traffic ([docs/TRACEABILITY.md](docs/TRACEABILITY.md)) |
 | All 300 gold conversations on the **real TMS sandbox** | **300/300**, no duplicate writes; 48 sandbox 500s and 26 429s recovered |
 | Frontend unit and component tests (`cd frontend && npm test`) | **161 passed**, 90% of statements (`npm run coverage`); type check, lint and build clean |
@@ -96,7 +96,7 @@ cd backend
 python -m venv .venv && . .venv/Scripts/activate      # Windows Git Bash; on macOS/Linux: . .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --port 8000    # SQLite by default; migrations run on start
-pytest                              # 10,353 tests, about 9 min (add --cov=app for coverage)
+pytest                              # 10,363 tests, about 9 min (add --cov=app for coverage)
 
 cd ../frontend
 npm install

@@ -99,7 +99,8 @@ export async function saveCsv(e: { currentTarget: HTMLAnchorElement; preventDefa
   if (!res?.ok) { toast.error('The report could not be downloaded'); return }
   const link = document.createElement('a')
   link.href = URL.createObjectURL(await res.blob())
-  link.download = new URL(url).pathname.split('/').pop() || 'report.csv'
+  const { pathname, searchParams } = new URL(url), scope = searchParams.get('scope')
+  link.download = (pathname.split('/').pop() || 'report.csv').replace('.csv', scope ? `_${scope}.csv` : '.csv')  // the kind of record stays with the file
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }

@@ -9,6 +9,8 @@ mkdir -p shots
 OPS_TOKEN=<the server's OPS_TOKEN> npm run workflows   # 32 workflows, desktop + phone, screenshots in shots/
 npm run a11y                                          # axe-core WCAG 2.1 A/AA on 12 pages, desktop + phone
 ```
+`node dashboard.mjs [folder]` (with `BASE`, `API`, `OPS_TOKEN`) compares every card, chart and the downloaded CSV of the Overview with the API, for customer, simulated and evaluation conversations separately. It only reads.
+
 `node security.mjs` checks sign-in, roles, the audit log, the public demo view and their accessibility. It opens accounts, so it is for an isolated server with an empty staff table and `PUBLIC_DASHBOARD=demo`, never for production.
 
 Environment: `BASE` (console, default `http://localhost:5173`), `API` (default `http://localhost:8000`), `BROWSER` (`msedge` default, or `chrome`). Uses the installed browser through playwright-core; nothing is downloaded. Both exit non-zero on a failure. Point `BASE`/`API` at the deployed URLs to check production.
