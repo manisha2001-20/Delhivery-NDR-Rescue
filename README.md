@@ -14,6 +14,7 @@ Built for the Dellivery NDR rescue pilot (India AI Open, Round 2).
 | [docs/READINESS_REPORT.md](docs/READINESS_REPORT.md) | Every requirement (M1–M6, G1–G2, bonuses) with status and evidence; security audit; what remains |
 | [docs/TESTING.md](docs/TESTING.md) | Test and evaluation report: what was run, and the real results |
 | [docs/INTEGRATIONS_SETUP.md](docs/INTEGRATIONS_SETUP.md) | Connecting real Claude, WhatsApp and Twilio accounts: steps, costs, verification |
+| [docs/AI_JUDGMENT.md](docs/AI_JUDGMENT.md) | Where AI helped, where its result was checked, what broke and how it was fixed |
 | [docs/CLIENT_NOTE.md](docs/CLIENT_NOTE.md) | One-page note to the client: what works, what was measured, what is not done |
 | [docs/COMPETITION_GUIDE.md](docs/COMPETITION_GUIDE.md) | 20-minute walkthrough, demo and failure scenarios, evaluator questions and answers |
 
@@ -32,11 +33,11 @@ This is a **simulation**: the real agent and the real TMS sandbox, but nobody is
 | Layer | Stack |
 |---|---|
 | API | Python 3.11, FastAPI, SQLAlchemy 2, Alembic, httpx, Pydantic 2 |
-| Database | PostgreSQL 16 (production), SQLite (local, tests) |
+| Database | PostgreSQL 18 (production), SQLite (local, tests) |
 | AI | Deterministic multilingual rule parser; Claude `claude-opus-5-6` via the Anthropic Python SDK (structured JSON output) as fallback |
 | Channels | WhatsApp Business Cloud API (Graph API), Twilio Programmable Voice, web chat |
 | Console | React 19, TypeScript, Vite, Tailwind CSS 4, TanStack Query, Recharts |
-| Tests | pytest (10,388, 95% line coverage), Vitest + Testing Library (188, 88% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
+| Tests | pytest (10,796, 96% line coverage), Vitest + Testing Library (188, 88% statement coverage), Playwright via playwright-core + axe-core (`e2e/`) |
 | Hosting | Render (Docker web service + PostgreSQL), Vercel (static console) |
 
 ## What it does
@@ -51,13 +52,13 @@ This is a **simulation**: the real agent and the real TMS sandbox, but nobody is
 - **Explains every decision.** Each customer message stores a structured decision (intent, language, confidence, action, status, confirmation needed, extracted fields, next state), shown in the console and returned as `decisions` by the evaluation API.
 - **Operable.** Alembic migrations, liveness and readiness checks, request IDs, JSON logs with PII masking, security headers, an ops-token brute-force lockout.
 
-## Results (measured on 22–24 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
+## Results (measured on 22–26 Dec 2026; see [docs/TESTING.md](docs/TESTING.md))
 | What | Result |
 |---|---|
-| Automated backend tests (`cd backend && pytest`) | **10,388 passed on SQLite and on PostgreSQL 18.4**, 0 failed, 0 skipped; **95% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 5,313 of them, 0 skipped: the evaluation sets are not published |
+| Automated backend tests (`cd backend && pytest`) | **10,796 passed on SQLite and on PostgreSQL 18.4**, 0 failed, 0 skipped; **96% line coverage**; includes one test per gold conversation (300) and per NDR event (2,000); no network needed. A public clone runs 5,721 of them, 0 skipped: the evaluation sets are not published |
 | Requirements traceability | **45 requirements** (33 from the brief, kick-off and pilot pack; 12 derived for safety, bonus and reporting): all 45 implemented and tested, 0 missing; live parts that need credentials are marked blocked, and the pilot targets are measured but **not yet measurable** without live traffic ([docs/TRACEABILITY.md](docs/TRACEABILITY.md)) |
 | All 300 gold conversations on the **real TMS sandbox** | **300/300**, no duplicate writes; 48 sandbox 500s and 26 429s recovered |
-| Frontend unit and component tests (`cd frontend && npm test`) | **161 passed**, 90% of statements (`npm run coverage`); type check, lint and build clean |
+| Frontend unit and component tests (`cd frontend && npm test`) | **188 passed**, 88% of statements (`npm run coverage`); type check, lint and build clean |
 | Browser workflows (`e2e/`) | **32/32** on an isolated stack; on production **10 read-only passes, 0 issues** (7 skipped: the 6 write steps need approval, and the pilot-targets card, which needs `/api/metrics/business` on the server); axe **no violations** on 24 page views (20 on production) |
 | 300 gold conversations replayed end to end (outcome + exact TMS writes + safety checks) | **300/300**. The parser was built while reading these samples, so treat this as an upper bound |
 | **Unseen mixed messages** (v14, v15): 160 + 160 by separate AI authors, sealed until the parser was frozen, scored once | **132/160 (83%)** and **145/160 (91%)**. No message was wrongly taken as consent |
@@ -96,7 +97,7 @@ cd backend
 python -m venv .venv && . .venv/Scripts/activate      # Windows Git Bash; on macOS/Linux: . .venv/bin/activate
 pip install -r requirements-dev.txt
 uvicorn app.main:app --port 8000    # SQLite by default; migrations run on start
-pytest                              # 10,388 tests, about 9 min (add --cov=app for coverage)
+pytest                              # 10,796 tests, about 9 min (add --cov=app for coverage)
 
 cd ../frontend
 npm install

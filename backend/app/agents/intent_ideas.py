@@ -289,11 +289,15 @@ def refuses(t: str) -> bool:
     return bool(NOT_TAKING.search(t) or BOUGHT_ELSEWHERE.search(t) or TAKE_IT_AWAY.search(t))
 
 
+_NO_CALLS_TA = re.compile(r"(?:கால்|ஃபோன்|போன்)\s+(?:பண்ணாத|செய்யாத|(?:பண்ண|செய்ய)\s+வேண்டாம்)[\u0B80-\u0BFF]*")
+
+
 def ends_messages(t: str) -> bool:
     if _NUMBER_CHANGE.search(t):
         return False
     if END_MESSAGES.search(t) or LEAVE_ME.search(t):
         return True
+    t = _NO_CALLS_TA.sub(" ", t)  # "don't call, message me": it is the calls that end, not the messages
     return any(_MESSAGE_WORD.search(c) and _END_WORD.search(c) and not _ABOUT_TIMING.search(c) for c in re.split(r"[.!?।\n]", t))
 
 

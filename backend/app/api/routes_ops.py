@@ -44,6 +44,7 @@ from app.services.tenants import console_tenant, make_client, tenant_api_key
 log = logging.getLogger("ops")
 router = APIRouter(prefix="/api", tags=["console"], dependencies=[Depends(gate)])
 _background: set = set()
+_evaluating: set[int] = set()  # runs this process is working on; a restart ends them, and the record alone would say "running" for ever
 
 
 def iso(dt):
@@ -699,7 +700,13 @@ async def resume(cid: str, body: OperatorIn | None = None, db: Session = Depends
         if c.state == A.OPTED_OUT:
             raise HTTPException(409, "Customer opted out; the AI cannot resume")
         convs.resume_ai(db, c, by(actor, (body or OperatorIn()).operator))
-    return {"id": c.id, "mode": c.mode, "state": c.state}
+        async with make_client(tenant_api_key(db.get(Tenant, c.tenant_id))) as client:
+            replies = await convs.answer_waiting(db, c, client)
+    if replies and c.channel == "whatsapp":
+        from app.services.channels import flush_outbox
+        await flush_outbox(db)
+    db.refresh(c)
+    return {"id": c.id, "mode": c.mode, "state": c.state, "replies": replies}
 
 
 @router.post("/conversations/{cid}/operator-message")
@@ -962,10 +969,14 @@ def eval_scenarios(search: str | None = None, language: str | None = None, actio
                       for r in rows[(page - 1) * page_size: page * page_size]]}
 
 
+def _eval_status(r: EvalRun) -> str:
+    return "interrupted" if r.status == "running" and r.id not in _evaluating else r.status
+
+
 @router.get("/eval/runs")
 def eval_runs(db: Session = Depends(get_db)):
     runs = db.scalars(select(EvalRun).order_by(desc(EvalRun.id)).limit(20)).all()
-    return [{"id": r.id, "mode": r.mode, "nlu": r.nlu, "status": r.status, "total": r.total, "passed": r.passed,
+    return [{"id": r.id, "mode": r.mode, "nlu": r.nlu, "status": _eval_status(r), "total": r.total, "passed": r.passed,
              "started_at": iso(r.started_at), "finished_at": iso(r.finished_at),
              "overall_accuracy": (r.summary or {}).get("overall_accuracy")} for r in runs]
 
@@ -976,7 +987,9 @@ def eval_run(run_id: RowId, db: Session = Depends(get_db)):
     if not r:
         raise HTTPException(404, "Unknown run")
     results = db.scalars(select(EvalResult).where(EvalResult.run_id == run_id)).all()
-    return {"id": r.id, "mode": r.mode, "nlu": r.nlu, "status": r.status, "summary": r.summary,
+    return {"id": r.id, "mode": r.mode, "nlu": r.nlu, "status": _eval_status(r),
+            "summary": r.summary if r.status == "finished" else None,  # no figures from a run that did not get to the end
+            "error": (r.summary or {}).get("error") if r.status == "failed" else None,
             "started_at": iso(r.started_at), "finished_at": iso(r.finished_at),
             "results": [{"id": x.sample_id, "language": x.language, "reason_code": x.reason_code, "gold": x.gold_action,
                          "predicted": x.predicted_action, "passed": x.passed, "checks": x.checks} for x in results]}
@@ -991,7 +1004,7 @@ async def _run_eval(run_id: int, use_llm: bool) -> None:
     run = db.get(EvalRun, run_id)
     try:
         provider = get_provider() if use_llm else None
-        summary, results = await run_offline(provider=provider)
+        summary, results = await run_offline(provider=provider, considerate=True)
         for x in results:
             db.add(EvalResult(run_id=run_id, sample_id=x.sample_id, language=x.language, reason_code=x.reason_code,
                               gold_action=x.gold_action, predicted_action=x.predicted_action, passed=x.passed,
@@ -1005,6 +1018,7 @@ async def _run_eval(run_id: int, use_llm: bool) -> None:
         db.commit()
     finally:
         db.close()
+        _evaluating.discard(run_id)
 
 
 @router.post("/eval/runs")
@@ -1012,9 +1026,12 @@ async def start_eval_run(use_llm: bool = False, db: Session = Depends(get_db), _
     from app.agents.llm import get_provider
     if use_llm and get_provider() is None:
         raise HTTPException(422, "LLM is not configured (ANTHROPIC_API_KEY)")
+    if _evaluating:  # a second click must not start a second run beside the first
+        return {"id": max(_evaluating), "status": "running"}
     run = EvalRun(mode="offline", nlu="rules+llm" if use_llm else "rules", status="running")
     db.add(run)
     db.commit()
+    _evaluating.add(run.id)
     task = asyncio.create_task(_run_eval(run.id, use_llm))
     _background.add(task)
     task.add_done_callback(_background.discard)

@@ -25,7 +25,7 @@ _DIGIT_WORDS = ("zero|one|two|three|four|five|six|seven|eight|nine|double|triple
                 "aath|nau|शून्य|एक|दो|तीन|चार|पांच|पाँच|छह|छः|छे|सात|आठ|नौ|பூஜ்ஜியம்|பூஜ்யம்|ஒன்று|ஒன்னு|இரண்டு|ரெண்டு|மூன்று|மூணு|நான்கு|நாலு|"
                 "ஐந்து|அஞ்சு|ஆறு|ஏழு|எட்டு|ஒன்பது")
 SPOKEN_RE = re.compile(rf"(?<!\w)(?:(?:{_DIGIT_WORDS})[\s,.-]{{1,3}}){{6,}}(?:{_DIGIT_WORDS})(?!\w)", re.I)
-PIN_RE = re.compile(r"(?<!\d)\d{4,}")
+PIN_RE = re.compile(r"(?<!\d)\d{4,}|(?<![\d.])(?!0)\d{3}[ -]\d{3}(?!\d)")  # and a pincode written "560 038"
 DIGITS_RE = re.compile(r"\d+")
 
 

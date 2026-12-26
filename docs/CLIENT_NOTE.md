@@ -16,7 +16,7 @@
 
 - All 36 workflow runs in your TMS sandbox ended correctly: every outcome in every language.
 - All 300 sample conversations are handled correctly. We built the rules with these, so expect less from real customers.
-- On 120 new everyday messages written by a separate AI that had not seen the rules, the agent understood nine in ten (145 of 160). With unusual wording expect clearly less: an earlier version understood 37 of 60. Details are in [TESTING.md](TESTING.md). It never took a message wrongly as a yes. When unsure it asks again, and after three times your desk gets the case.
+- On 160 new everyday messages written by a separate AI that had not seen the rules, the agent understood nine in ten (145 of 160). With unusual wording expect clearly less: an earlier version understood 37 of 60. Details are in [TESTING.md](TESTING.md). It never took a message wrongly as a yes. When unsure it asks again, and after three times your desk gets the case.
 - AI cost per rescued shipment is ₹0 today, because rules answer every message. WhatsApp fees are not included.
 
 **What we did not do**

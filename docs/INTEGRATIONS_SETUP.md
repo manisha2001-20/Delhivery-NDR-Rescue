@@ -38,7 +38,7 @@ Claude is only a fallback for unclear messages. It cannot confirm a write or sup
 ## Safety rules that apply to every live test
 - **Pilot phone only.** Set `PILOT_TEST_PHONE` to your own mobile number. Live tests go only there: every sandbox NDR shares one placeholder customer phone that may belong to a stranger.
 - Real WhatsApp messages go only to numbers in `WHATSAPP_RECIPIENT_ALLOWLIST`; real calls only to that list or `PILOT_TEST_PHONE`. Anything else is recorded as "not sent" / "blocked" with the reason.
-- STOP, "don't call me", quiet hours (20:00–09:00 IST) and the 2-call limit apply in tests too.
+- STOP, "don't call me" (on its own it counts as STOP; with "just message me" it ends only the calls), quiet hours (20:00–09:00 IST) and the 2-call limit apply in tests too.
 
 ## 1. Claude (Anthropic API)
 

@@ -25,6 +25,7 @@ from typing import Any, Protocol
 from app.agents import intent_patterns as ip
 from app.agents.clauses import picks
 from app.agents.consent import answer
+from app.agents import questions
 from app.agents import templates as tpl
 from app.agents.dates import SLOTS, allowed_dates, today_ist, validate_reattempt
 from app.agents.llm import IntentProvider
@@ -219,9 +220,12 @@ class NdrAgent:
         if u.language != lang and not typed_address and (len(text.split()) >= 2 or u.language in ("hi", "ta")):
             lang = u.language
         llm_usage = None
-        if u.intent == "unclear" and self.llm is not None:
+        if u.intent == "unclear" and self.llm is not None and not questions.asked(text):
             u, llm_usage = await self._ask_llm(u, text, state, ctx)
+        unclear_before = ctx.get("unclear", 0)
         res = await self._decide(u, state, ctx, self.speaks(lang))
+        if u.intent != "unclear" and ctx.get("unclear", 0) == unclear_before:
+            ctx.pop("unclear", None)  # understood: only unclear messages in a row lead to the desk
         if self.s.signoff and res.replies and res.state in (RESOLVED, RTO_CONFIRMED, CLOSED) and state != res.state:
             res.replies[-1] = f"{res.replies[-1]} {self.s.signoff}"  # the end of the conversation; a STOP gets its one line and nothing else
         res.intent = res.intent or u.intent
@@ -297,7 +301,7 @@ class NdrAgent:
         if state == RTO_CONFIRMED:
             if intent in ("yes", "no", "unclear", "off_topic"):
                 return TurnResult(replies=[self._r("thanks_close", lang)], state=state, decision="already returned")
-            return TurnResult(replies=[self._r("already_done", lang, summary=self._r("rto_done", lang))],
+            return TurnResult(replies=[self._r("already_done", lang, summary=self._r("rto_done", lang).rstrip(".।"))],
                               state=state, decision="RTO already confirmed: no further changes")
 
         if state == HUMAN_HANDOFF and ctx.get("handoff_locked"):
@@ -315,6 +319,8 @@ class NdrAgent:
             # A remark may go with it if it supports the proposal ("yes, I'll be home"), see consent.py.
             # What the message was otherwise read as must not contradict it.
             intent = answer(getattr(self, "_last_text", "") or "", u, pending["type"], pending, self.today)
+            if pending["type"] == "prepaid" and "day_only" in u.flags and intent != "consent":
+                intent = "unclear"  # "tomorrow", said about the payment link: the day of the payment or of a visit?
             if intent == "consent":
                 return await self._execute_pending(ctx, lang)
             if intent == "keep_order" and pending["type"] != "rto":
@@ -399,9 +405,17 @@ class NdrAgent:
         if intent == "no":
             if self.s.reason_code == "CUSTOMER_REFUSED" and state in (WAITING, CONTACTED):
                 return await self._decide(Understanding(language=lang, intent="refuse"), state, ctx, lang)
+            if state == RESOLVED and ctx.get("done"):  # "No, don't" after the booking: say what still stands
+                return TurnResult(replies=[f"{self._still_stands(ctx, lang)} {self._options('q_general', lang)}"], state=WAITING,
+                                  decision=f"no after a confirmed {ctx['done'][-1]}: nothing new written, said what still stands")
             return TurnResult(replies=[self._options("q_general", lang)], state=WAITING, decision="negative reply: listed options")
 
-        # 5. unclear
+        # 5. a common question: answered from the shipment record, then our own question again
+        question = questions.asked(getattr(self, "_last_text", "") or "")
+        if question:
+            return self._answer_question(question, state, ctx, lang)
+
+        # 6. unclear
         ctx["unclear"] = int(ctx.get("unclear", 0)) + 1
         if ctx["unclear"] >= MAX_UNCLEAR:
             ctx["handoff_locked"] = False
@@ -410,6 +424,31 @@ class NdrAgent:
         return TurnResult(replies=[self._r("clarify", lang, question=self._question(state, ctx, lang))],
                           state=state if state not in (NEW, CONTACTED, RESOLVED, CLOSED, HUMAN_HANDOFF) else WAITING,
                           decision="message not understood: asked again")
+
+    def _still_stands(self, ctx: dict, lang: str) -> str:
+        """What the TMS has confirmed in this conversation and what a "no" afterwards does not undo."""
+        last = ctx["done"][-1]
+        if last == "reattempt" and ctx.get("booked"):
+            d = date.fromisoformat(ctx["booked"]["date"])
+            return self._r("stands_reattempt", lang, date=tpl.date_label(d, self.today, lang), slot=tpl.slot_label(ctx["booked"]["slot"], lang))
+        return self._r({"address_update": "stands_address", "prepaid": "stands_prepaid"}.get(last, "stands_other"), lang)
+
+    def _answer_question(self, question: str, state: str, ctx: dict, lang: str) -> TurnResult:
+        if question == "received":  # our record says otherwise: a person has to look
+            ctx["handoff_locked"] = False
+            return TurnResult(replies=[self._r("says_received", lang)], state=HUMAN_HANDOFF, intent="question",
+                              handoff_reason="customer_says_received", decision="customer says the parcel arrived: handed to the NDR desk")
+        settled = state == RESOLVED and bool(ctx.get("done"))
+        if question == "amount":
+            reply = self._r("amount_prepaid" if self.s.payment_mode.upper().startswith("PREPAID") else "amount_cod", lang)
+        elif question == "where" and settled:
+            reply = self._still_stands(ctx, lang)
+        else:
+            reply = self._r({"where": "where_is_it", "never_came": "never_came", "someone_else": "someone_else"}[question], lang)
+        if not settled:
+            reply = f"{reply} {self._question(state, ctx, lang)}"
+        return TurnResult(replies=[reply], state=state if state not in (NEW, CONTACTED, CLOSED, HUMAN_HANDOFF) else WAITING, intent="question",
+                          decision=f"question ({question}): answered from the shipment record" + ("" if settled else ", asked again"))
 
     def _landmark_text(self, u: Understanding) -> str:
         text = getattr(self, "_last_text", "") or ""
@@ -479,7 +518,7 @@ class NdrAgent:
         if not self._allowed("prepaid"):
             return self._not_allowed(ctx, lang)
         if self.s.payment_mode.upper().startswith("PREPAID"):
-            return TurnResult(replies=[self._r("already_done", lang, summary=self._r("prepaid_done", lang, link=""))],
+            return TurnResult(replies=[self._r("already_done", lang, summary=self._r("prepaid_done", lang, link="").rstrip(".।"))],
                               state=RESOLVED, decision="already prepaid")
         ctx["pending"] = {"type": "prepaid"}
         return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
@@ -499,12 +538,16 @@ class NdrAgent:
             addr["landmark"] = a.landmark
         if a.city:
             addr["city"] = a.city
+        if "visit_too" in u.flags and self._allowed("reattempt"):
+            ctx["visit"] = {k: v for k, v in (("date", u.date), ("slot", u.slot)) if v}
         new_pin = a.pincode or u.bare_pincode
         if new_pin:
             addr.pop("pincode", None)
             ctx["pincode_attempts"] = int(ctx.get("pincode_attempts", 0)) + 1
             if not re.fullmatch(r"[1-9]\d{5}", new_pin):
                 ctx.setdefault("rejected_pincodes", []).append(new_pin)
+                if len(ctx["rejected_pincodes"]) >= 3:
+                    return self._no_pincode(ctx, lang)
                 return TurnResult(replies=[self._r("bad_pincode", lang, pincode=new_pin)], state=VALIDATING_PINCODE,
                                   decision=f"pincode {new_pin} is not a valid 6-digit pincode: asked again")
             check = await self.x.check_pincode(new_pin)
@@ -513,6 +556,8 @@ class NdrAgent:
                 addr["pincode"] = new_pin
             elif not check.get("valid", False):
                 ctx.setdefault("rejected_pincodes", []).append(new_pin)
+                if len(ctx["rejected_pincodes"]) >= 3:
+                    return self._no_pincode(ctx, lang)
                 return TurnResult(replies=[self._r("bad_pincode", lang, pincode=new_pin)], state=VALIDATING_PINCODE,
                                   decision=f"TMS says pincode {new_pin} is invalid: asked again")
             elif not check.get("serviceable", False):
@@ -542,6 +587,11 @@ class NdrAgent:
         return TurnResult(replies=[self._confirmation(ctx["pending"], lang)], state=AWAITING_CONFIRMATION,
                           decision="address complete and pincode serviceable: asked to confirm")
 
+    def _no_pincode(self, ctx: dict, lang: str) -> TurnResult:
+        ctx["handoff_locked"] = False
+        return TurnResult(replies=[self._r("handoff_human", lang)], state=HUMAN_HANDOFF, handoff_reason="pincode_not_valid",
+                          decision="no valid pincode after 3 tries: handed to the NDR desk")
+
     async def _execute_pending(self, ctx: dict, lang: str) -> TurnResult:
         pending = ctx.pop("pending")
         t = pending["type"]
@@ -569,6 +619,7 @@ class NdrAgent:
                 res.replies = [self._r("reattempt_done", lang, date=tpl.date_label(d, self.today, lang),
                                        slot=tpl.slot_label(payload["slot"], lang), cod=cod)]
                 res.state, res.outcome = RESOLVED, "reattempt"
+                ctx["booked"] = {"date": payload["date"], "slot": payload["slot"]}
             elif t == "address_update":
                 res.replies, res.state, res.outcome = [self._r("address_done", lang)], RESOLVED, "address_update"
             elif t == "prepaid":
@@ -579,6 +630,12 @@ class NdrAgent:
             elif t == "rto":
                 res.replies, res.state, res.outcome = [self._r("rto_done", lang)], RTO_CONFIRMED, "rto"
             res.decision = f"customer confirmed: {t} written to the TMS"
+            if t == "address_update" and ctx.get("visit") and self._allowed("reattempt"):
+                # the same message also named a day or time: propose it now. It needs a yes of its own.
+                ctx["sched"] = ctx.pop("visit")
+                follow = self._schedule_flow(Understanding(language=lang, intent="reattempt"), ctx, lang)
+                res.replies, res.state = [f"{res.replies[0]} {follow.replies[0]}"], follow.state
+                res.decision += f"; then the visit from the same message: {follow.decision}"
             return res
         if out.error_code == "OPTED_OUT":
             res.state, res.outcome, res.decision = OPTED_OUT, "opt_out", "TMS reports the customer opted out: stopped"

@@ -10,8 +10,10 @@ Every number reported here is computed from these runs; nothing is estimated.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -234,12 +236,19 @@ def summarise(results: list[ConvResult], llm_cost_usd: float = 0.0) -> dict:
     }
 
 
-async def run_offline(samples: list[dict] | None = None, *, provider=None, today: date | None = None) -> tuple[dict, list[ConvResult]]:
+async def run_offline(samples: list[dict] | None = None, *, provider=None, today: date | None = None,
+                      considerate: bool = False) -> tuple[dict, list[ConvResult]]:
+    """considerate: on the server, leave as much time for other requests as the evaluation takes for itself."""
     samples = samples or load_samples()
     today = today or today_ist()
     token = pin_today(today)
     try:
-        results = [await run_one(s, today=today, provider=provider) for s in samples]
+        results = []
+        for s in samples:
+            t0 = time.perf_counter()
+            results.append(await run_one(s, today=today, provider=provider))
+            if considerate:
+                await asyncio.sleep(min(time.perf_counter() - t0, 1.0))
     finally:
         from app.agents.dates import _today_override
         _today_override.reset(token)

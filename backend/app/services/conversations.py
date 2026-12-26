@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.agents import agent as A
 from app.agents.llm import cost_usd, get_provider
+from app.agents.nlu_rules import classify
 from app.agents.safety import check_outgoing
 from app.agents.templates import lang_or_default
 from app.core.config import get_settings
@@ -254,12 +255,18 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
                      ai_decision="customer opted out: nothing sent")
         db.commit()
         return []
-    if conv.mode == "human":
+    if conv.mode == "human" and classify(text).intent != "opt_out":  # a STOP counts whoever is answering the customer
         add_timeline(db, shipment, "CUSTOMER_MESSAGE", conversation=conv, customer_text=masked,
                      ai_decision="desk has taken over: AI silent", human=True)
         db.commit()
         return []
+    return await _answer(db, conv, shipment, ndr, tenant, client, msg, view, masked, provider)
 
+
+async def _answer(db: Session, conv: Conversation, shipment: Shipment, ndr: NdrEvent, tenant: Tenant, client: TmsClient,
+                  msg: Message, view: A.ShipmentView, masked: str, provider, note: str = "") -> list[str]:
+    """The agent's turn on one stored message."""
+    text = msg.text
     executor = TmsExecutor(db, tenant, client, shipment, ndr, conv, actor="ai", opt_out_scope=scope_for(tenant, conv))
     agent = A.NdrAgent(view, executor, llm=provider, ops_contact=get_settings().ops_contact)
     res, ctx, lang = await agent.on_message(text, conv.state, dict(conv.context or {}), conv.language)
@@ -269,7 +276,7 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
     if NO_CALL_RE.search(text):
         if not ctx.get("no_calls") and conv.source != "demo":
             audit(db, "no calls request", actor=CUSTOMER, target=shipment.awb, result="done", detail=f"conversation {conv.id} ({conv.source})")
-        ctx = {**ctx, "no_calls": True}  # voice-call consent withdrawn; chat continues
+        ctx = {**ctx, "no_calls": True}  # voice-call consent withdrawn; the chat goes on unless "don't call me" was all they said (a STOP, see opt_out.py)
     conv.context = ctx
     conv.state = res.state
     conv.outcome = _merge_outcome(conv.outcome, res.outcome)
@@ -286,7 +293,7 @@ async def _handle_one(db: Session, conv: Conversation, shipment: Shipment, ndr: 
     api_action = ", ".join(a["type"] for a in res.actions) or None
     api_result = ", ".join(("ok" if a["ok"] else f"failed: {a['error']}") for a in res.actions) or None
     add_timeline(db, shipment, "CUSTOMER_MESSAGE", conversation=conv, customer_text=masked,
-                 ai_decision=f"[{res.intent}] {res.decision}", api_action=api_action, api_result=api_result,
+                 ai_decision=f"{note}[{res.intent}] {res.decision}", api_action=api_action, api_result=api_result,
                  detail={"state": res.state, "language": lang, "nlu_source": (res.nlu or {}).get("source")})
     if res.handoff_reason:
         add_timeline(db, shipment, "HANDOFF", conversation=conv, ai_decision=f"handed to NDR desk: {res.handoff_reason}")
@@ -365,6 +372,30 @@ def resume_ai(db: Session, conv: Conversation, operator: str = "desk") -> Conver
                  human=True)
     db.commit()
     return conv
+
+
+async def answer_waiting(db: Session, conv: Conversation, client: TmsClient, *, llm=None) -> list[str]:
+    """After the hand-back: one answer to what the customer wrote while the desk had the conversation and nobody answered.
+
+    Only one message is put to the agent, the latest that says something definite. The proposal from before the takeover is gone
+    (resume_ai), so a "yes" among them has nothing to confirm: it can never become a TMS write."""
+    if conv.mode != "ai" or conv.state == A.OPTED_OUT:
+        return []
+    shipment, ndr, tenant = _load(db, conv)
+    if said_stop(db, conv, shipment):
+        return []
+    last_out = db.scalar(select(Message.id).where(Message.conversation_id == conv.id, Message.direction == "outbound").order_by(Message.id.desc()).limit(1)) or 0
+    waiting = [m for m in db.scalars(select(Message).where(Message.conversation_id == conv.id, Message.direction == "inbound", Message.id > last_out)
+                                     .order_by(Message.id)).all() if m.nlu is None]
+    if not waiting:
+        return []
+    said = {m.id: classify(m.text).intent for m in waiting}
+    stops = [m for m in waiting if said[m.id] == "opt_out"]  # one written before STOP was read during a takeover
+    definite = [m for m in waiting if said[m.id] not in ("unclear", "off_topic", "yes", "no")]
+    msg = (stops or definite or waiting)[-1]
+    view = shipment_view(shipment, ndr)
+    masked = redact_text(msg.text, view.known_names, view.known_address_parts + sorted(typed_address(msg.text)))
+    return await _answer(db, conv, shipment, ndr, tenant, client, msg, view, masked, llm if llm is not None else get_provider(), "after the hand-back: ")
 
 
 def operator_message(db: Session, conv: Conversation, text: str, operator: str = "desk") -> Message:

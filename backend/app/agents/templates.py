@@ -392,6 +392,67 @@ T: dict[str, dict[str, str]] = {
         "hi": "आपका अनुरोध पूरा हो चुका है: {summary}। इस डिलीवरी के लिए और कोई मदद चाहिए?",
         "ta": "உங்கள் கோரிக்கை ஏற்கனவே முடிந்தது: {summary}. இந்த டெலிவரிக்கு வேறு உதவி வேண்டுமா?",
     },
+    # ---------------------------------------------------------- what stands, and answers to common questions
+    "stands_reattempt": {
+        "en": "Nothing new has been changed. Your delivery is still booked for {date}, {slot}.",
+        "hinglish": "Kuch naya nahi badla hai. Aapki delivery abhi bhi {date}, {slot} ke liye booked hai.",
+        "hi": "कुछ नया नहीं बदला गया है। आपकी डिलीवरी अब भी {date}, {slot} के लिए तय है।",
+        "ta": "புதிதாக எதுவும் மாற்றப்படவில்லை. உங்கள் டெலிவரி இன்னும் {date}, {slot} நேரத்திற்கு பதிவாகியுள்ளது.",
+    },
+    "stands_address": {
+        "en": "Nothing new has been changed. The address you confirmed is still saved.",
+        "hinglish": "Kuch naya nahi badla hai. Aapka confirm kiya hua address abhi bhi save hai.",
+        "hi": "कुछ नया नहीं बदला गया है। आपका पुष्टि किया हुआ पता अब भी दर्ज है।",
+        "ta": "புதிதாக எதுவும் மாற்றப்படவில்லை. நீங்கள் உறுதிப்படுத்திய முகவரி இன்னும் பதிவில் உள்ளது.",
+    },
+    "stands_prepaid": {
+        "en": "Nothing new has been changed. Your order is still set to online payment.",
+        "hinglish": "Kuch naya nahi badla hai. Aapka order abhi bhi online payment par hai.",
+        "hi": "कुछ नया नहीं बदला गया है। आपका ऑर्डर अब भी ऑनलाइन भुगतान पर है।",
+        "ta": "புதிதாக எதுவும் மாற்றப்படவில்லை. உங்கள் ஆர்டர் இன்னும் ஆன்லைன் கட்டணத்தில் உள்ளது.",
+    },
+    "stands_other": {
+        "en": "Nothing new has been changed.",
+        "hinglish": "Kuch naya nahi badla hai.",
+        "hi": "कुछ नया नहीं बदला गया है।",
+        "ta": "புதிதாக எதுவும் மாற்றப்படவில்லை.",
+    },
+    "where_is_it": {
+        "en": "The last delivery attempt for your {item} did not succeed, so it has not been delivered yet.",
+        "hinglish": "Aapke {item} ki pichhli delivery koshish safal nahi hui, isliye yeh abhi deliver nahi hua hai.",
+        "hi": "आपके {item} की पिछली डिलीवरी कोशिश सफल नहीं हुई, इसलिए यह अभी डिलीवर नहीं हुआ है।",
+        "ta": "உங்கள் {item} கடைசி டெலிவரி முயற்சி வெற்றி பெறவில்லை, எனவே இன்னும் டெலிவரி ஆகவில்லை.",
+    },
+    "never_came": {
+        "en": "I'm sorry about that. Our record shows a failed delivery attempt for your {item}.",
+        "hinglish": "Iske liye maaf kijiye. Hamare record mein aapke {item} ki delivery koshish asafal dikh rahi hai.",
+        "hi": "इसके लिए क्षमा करें। हमारे रिकॉर्ड में आपके {item} की डिलीवरी कोशिश असफल दिख रही है।",
+        "ta": "இதற்கு மன்னிக்கவும். எங்கள் பதிவில் உங்கள் {item} டெலிவரி முயற்சி தோல்வி என்று உள்ளது.",
+    },
+    "someone_else": {
+        "en": "I can't arrange a hand-over to someone else from this chat, but I can book a time when you are there. If you need this, ask for our team.",
+        "hinglish": "Main is chat se kisi aur ko parcel dene ka intezaam nahi kar sakta, par jab aap ghar par hon tab ka time book kar sakta hoon. Zaroorat ho toh hamari team se baat karne ko kahein.",
+        "hi": "मैं इस चैट से किसी और को पार्सल देने की व्यवस्था नहीं कर सकता, पर जब आप घर पर हों तब का समय तय कर सकता हूँ। ज़रूरत हो तो हमारी टीम से बात करने को कहें।",
+        "ta": "வேறொருவரிடம் கொடுக்க இந்த சாட்டில் ஏற்பாடு செய்ய முடியாது; நீங்கள் இருக்கும் நேரத்தை பதிவு செய்யலாம். தேவைப்பட்டால் எங்கள் குழுவுடன் பேச வேண்டும் என்று சொல்லுங்கள்.",
+    },
+    "amount_cod": {
+        "en": "The amount to pay for your {item} is Rs {amount} (cash on delivery).",
+        "hinglish": "Aapke {item} ke liye Rs {amount} dene hain (cash on delivery).",
+        "hi": "आपके {item} के लिए ₹{amount} देने हैं (कैश ऑन डिलीवरी)।",
+        "ta": "உங்கள் {item}க்கு செலுத்த வேண்டிய தொகை ₹{amount} (கேஷ் ஆன் டெலிவரி).",
+    },
+    "amount_prepaid": {
+        "en": "Your order of Rs {amount} is set to online payment, so there is no cash to pay at the door.",
+        "hinglish": "Aapka Rs {amount} ka order online payment par hai, isliye delivery par cash nahi dena hai.",
+        "hi": "आपका ₹{amount} का ऑर्डर ऑनलाइन भुगतान पर है, इसलिए डिलीवरी पर नकद नहीं देना है।",
+        "ta": "உங்கள் ₹{amount} ஆர்டர் ஆன்லைன் கட்டணத்தில் உள்ளது, எனவே டெலிவரியின் போது பணம் தர வேண்டாம்.",
+    },
+    "says_received": {
+        "en": "Thank you for telling us. Our record still shows it as not delivered, so a member of our delivery team will check this.",
+        "hinglish": "Batane ke liye shukriya. Hamare record mein yeh abhi deliver nahi dikh raha, isliye hamari delivery team ise check karegi.",
+        "hi": "बताने के लिए धन्यवाद। हमारे रिकॉर्ड में यह अभी डिलीवर नहीं दिख रहा, इसलिए हमारी डिलीवरी टीम इसे जाँचेगी।",
+        "ta": "தெரிவித்ததற்கு நன்றி. எங்கள் பதிவில் இது இன்னும் டெலிவரி ஆகவில்லை என்று உள்ளது, எனவே எங்கள் டெலிவரி குழு இதைச் சரிபார்க்கும்.",
+    },
     "thanks_close": {
         "en": "Thank you! Have a good day.",
         "hinglish": "Shukriya! Aapka din accha rahe.",

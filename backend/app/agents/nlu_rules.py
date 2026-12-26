@@ -166,7 +166,7 @@ DAY_AFTER = ["day after tomorrow", "day after will", "day after is", "day after 
 TOMORROW = ["tomorrow", "tmrw", "tmr", "tomorow", "kal", "कल", "நாளை"]
 TODAY = ["today", "tonight", "aaj", "आज", "இன்று", "இன்னைக்கு"]
 WEEKDAYS = {
-    0: ["monday", "mon", "somvar", "सोमवार", "திங்கள்"],
+    0: ["monday", "mon", "somvar", "सोमवार", "திங்கள்", "திங்கட்கிழமை", "திங்கக்கிழமை"],
     1: ["tuesday", "tue", "tues", "mangalvar", "mangalwar", "मंगलवार", "செவ்வாய்"],
     2: ["wednesday", "wed", "budhvar", "budhwar", "बुधवार", "புதன்"],
     3: ["thursday", "thu", "thurs", "guruvar", "guruwar", "गुरुवार", "வியாழன்", "வியாழக்கிழமை"],
@@ -196,6 +196,26 @@ LANDMARK_POST = re.compile(r"^(.+?)\s+(?:ke\s+paas|ke\s+pass|ke\s+saamne|ke\s+sa
 PREAMBLE = re.compile(
     r"^(?:(?:my|the|new|correct|full|right|complete|updated|sahi|naya|mera|meraa)\s+)*(?:delivery\s+)?"
     r"(?:(?:address|pata)\b)?\s*(?:(?:is|hai)\b|:)?\s*(?:(?:it\s+is|it's|its)\b)?\s*", re.I)
+
+
+# "560 038", as some people write a pincode: after a pincode word, or as the last thing in the message
+_SPLIT_PIN = re.compile(r"((?:pin\s*code|pincode|pin|पिनकोड|पिन\s*कोड|पिन|பின்கோடு|பின்\s*கோடு)\s*(?:is|hai|है)?\s*[:\-]?\s*|(?:^|[\s,\-]))(?<!\d)([1-9१-९௧-௯]\d{2})[ \-](\d{3})(?=\s*[.।!]*\s*$)"
+                        r"|((?:pin\s*code|pincode|pin|पिनकोड|पिन\s*कोड|पिन|பின்கோடு|பின்\s*கோடு)\s*(?:is|hai|है)?\s*[:\-]?\s*)([1-9१-९௧-௯]\d{2})[ \-](\d{3})(?!\d)", re.I)
+
+
+def _whole_pincode(text: str) -> str:
+    def join(m: re.Match) -> str:
+        if not m[2]:
+            return f"{m[4]}{m[5]}{m[6]}"
+        if not m[1].strip(" ,-") and re.search(r"\d[\s\-]*$", text[: m.start()]):
+            return m[0]  # the end of a longer number, such as a phone number in groups
+        return f"{m[1]}{m[2]}{m[3]}"
+    return _SPLIT_PIN.sub(join, text)
+
+
+def _digits(number: str | None) -> str | None:
+    """५६००३८ and ௫௬௦௦௩௮ are 560038."""
+    return "".join(str(unicodedata.digit(c)) for c in number) if number else number
 
 
 @dataclass
@@ -281,6 +301,46 @@ def parse_day(text_l: str, today: date) -> tuple[date | None, int | None]:
     return d, wd
 
 
+_DATE_WRITTEN = re.compile(r"\b\d{4}-\d{2}-\d{2}\b|(?<!\d)\d{1,2}(?:st|nd|rd|th)?\s*(?:of\s+)?(?:" + "|".join(MONTHS) + r")[a-z]*|(?<!\d)\d{1,2}/\d{1,2}(?![\d/])")
+_DAY_WORDS = sorted({w for group in (DAY_AFTER, TOMORROW, TODAY, *WEEKDAYS.values()) for w in group}, key=len, reverse=True)
+_ALL_SLOTS = sorted({w for group in SLOT_WORDS.values() for w in group}, key=len, reverse=True)
+_WITH_A_DAY = re.compile(  # small words that belong to a day given as an answer: "on Monday is fine", "कल ही", "kal theek rahega"
+    r"\b(?:on|by|for|me|is|it|this|that|the|only|itself|ok|okay|fine|good|best|works?|please|pls|suits|would|will|be|do|ko|ke|ka|hi|din|liye|sahi|the+k|thik|hai|rahega|chalega|ac+ha|ji|day)\b"
+    r"|(?<![\u0900-\u097F])(?:को|के|का|ही|दिन|लिए|सही|ठीक|है|रहेगा|चलेगा|अच्छा|जी)(?![\u0900-\u097F])|சரி|ஓகே|தான்|நல்லது|வசதி")
+_VISIT = re.compile(  # and those of a whole wish for a visit: "please deliver it tomorrow evening", "kal shaam ko bhejna"
+    r"\b(?:re-?deliver\w*|deliver\w*|send|come|bring|drop|bhej\w*|bhijwa\w*|aana|aa\w{0,4}|jao|jaiye|jana|lana|laana|la[ao]|le|de|do|dena|dijiye|dijiyega|kar\w{0,4}|kijiye"
+    r"|i|we|you|can|could|want|need|would|like|my|our|your|parcel|order|package|item|again|to|at|in|around|and|also|then|please|pls|plz|kripya|mera|meri|mein|me|par|pe|tak|aur|time|slot|baje|now)\b"
+    r"|(?<![\u0900-\u097F])(?:भेज|आ|ला|ले|दे|दीजिए|दीजिएगा|दो|कर|करें|कीजिए|कृपया|मेरा|पार्सल|ऑर्डर|डिलीवरी|डिलीवर|समय|में|पर|और|तक|बजे)[\u0900-\u0903\u093A-\u094F]*(?:जिएगा|जिए|ना|इएगा|इए|एगा|ए|ओ|एं)?(?![\u0900-\u097F])"
+    r"|(?:டெலிவரி|அனுப்பு|அனுப்ப|கொண்டு|வாங்க|வாருங்க|வர|செய்|பண்ண|பார்சல்|ஆர்டர்|தயவுசெய்து|என்|மற்றும்|நேரத்த)[\u0B80-\u0BFF]*")
+
+
+def _without(text_l: str, words: list[str]) -> str:
+    """The text without these words, and without the case endings Tamil adds to them."""
+    for w in words:
+        for pos in reversed(_positions(text_l, [w])):
+            end = pos + len(w)
+            if TAMIL.search(w):
+                end += re.match(r"[\u0B80-\u0BFF]*", text_l[end:]).end()
+            text_l = text_l[:pos] + " " + text_l[end:]
+    return text_l
+
+
+def _nothing_left(text_l: str) -> bool:
+    return not re.sub(r"[\s\W_]+", "", text_l)
+
+
+def only_a_day(text_l: str) -> bool:
+    """"Tomorrow", "kal", "on Monday", "24 Dec": all the message says is a day. That answers "which day?"."""
+    rest = _without(_DATE_WRITTEN.sub(" ", text_l), _DAY_WORDS)
+    return rest != text_l and _nothing_left(_WITH_A_DAY.sub(" ", rest))
+
+
+def _is_visit_wish(text: str) -> bool:
+    """A piece that is only a wish for a visit, or only its small words. "Monday Market" and "Evening Star Flats" are not."""
+    rest = _without(_without(_DATE_WRITTEN.sub(" ", text.lower()), _DAY_WORDS), _ALL_SLOTS)
+    return _nothing_left(_WITH_A_DAY.sub(" ", _VISIT.sub(" ", rest)))
+
+
 COME = re.compile(r"\b(?:send|come|bring|deliver|drop|bhej\w*|aana|aa\s+j\w+|le\s+aa\w*)\b|भेज|ले\s+आ|आ\s+जा|आना(?![\u0900-\u097F])|கொண்டு|வாங்க|அனுப்பு|குடுங்க")
 
 
@@ -320,6 +380,64 @@ _CORRECTION = re.compile(r"\b(?:address|pata|landmark|pin\s?code|shifted|moved|n
 _WEAK_WORDS = {"house", "near", "road", "lane", "floor", "block", "pin", "ke paas", "ke pass", "के पास", "मकान", "வீடு", "மாடி", "मंज़िल", "मंजिल"}
 
 
+_OLD = re.compile(r"\b(?:old|previous|earlier|purana|purani|pehle\s+wal[ai])\b|पुरान|पहले\s+वाल|பழைய")
+_OLD_ADDRESS = re.compile(rf"(?:{_OLD.pattern})\S*\s+(?:address|addr|pata|ghar|house|flat|पता|घर|मकान|முகவரி|அட்ரஸ்|வீடு)")  # not "behind the old market"
+_WRONG = re.compile(r"\b(?:wrong|incorrect|galat)\b|गलत|தவறு")
+_ADDRESS_FOLLOWS = re.compile(  # "... my new address is", "... naya address hai", "पता गलत है,", "முகவரி:"
+    r"(?:\b(?:address|addr|pata)\b|(?<![\u0900-\u097F])पता(?![\u0900-\u097F])|முகவரி|அட்ரஸ்)\s*(?:(?:is|hai|(?:has\s+)?changed\s+to|should\s+be)\b|(?:यह|ये)?\s*है)?"
+    r"\s*(?:(?:wrong|incorrect|galat(?:\s+hai)?)\b|गलत(?:\s+है)?|தவறு)?\s*[:,.।\-]*\s*", re.I)
+
+
+def address_segments(text: str) -> set[str]:
+    """Every piece of a message that holds an address, the old address too. For masking, so rather too much than too little."""
+    if not parse_address(text).line1:
+        return set()
+    return {s.strip(" .।") for s in _norm(text).split(",") if s.strip(" .।") and not _is_visit_wish(s) and not re.fullmatch(r"\D{0,12}[\d \-]{5,8}\W*", s)}
+
+
+def split_wish(text: str) -> tuple[str, str]:
+    """(the address, the wish for a visit) of "please deliver tomorrow evening, my new address is Flat 12, Rose Villa".
+
+    Without this the whole sentence became the address line. The text comes back unchanged if there is nothing to take out."""
+    before = ""
+    body = text
+    for m in reversed(list(_ADDRESS_FOLLOWS.finditer(text))):
+        head, tail = text[: m.start()], text[m.end():]
+        last = re.split(r"[,.;।]", head)[-1]
+        if not re.search(r"\d", re.sub(r"\d{5,}", "", tail)) or _OLD.search(last.lower()):
+            continue  # no house number after it, or it introduces the old address
+        if _NUMBERED.search(head.lower()) and not _OLD.search(head.lower()):
+            break  # "Flat 12, Rose Villa is my address": the address came first
+        if _nothing_left(head) and not _WRONG.search(m[0].lower()):
+            break  # starts with "The address is": handled as before
+        old = _OLD_ADDRESS.search(tail.lower())
+        if old:
+            tail = tail[: old.start()]
+        before, body = head, tail
+        break
+    wishes, kept = [], []
+    for piece in re.split(r"[,.;।!]\s*|\s+(?:and|aur|और|மற்றும்)\s+", before):
+        if piece and piece.strip() and _is_visit_wish(re.sub(r"(?i)\b(?:my|the|new|naya|mera)\b|नया|मेरा|புதிய|என்", " ", piece)):
+            wishes.append(piece.strip())
+    segments = body.split(",")
+    for i, seg in enumerate(segments):
+        m = _NUMBERED.search(seg.lower()) if i == 0 else None
+        if m and m.start() and _is_visit_wish(seg[: m.start()]) and not _nothing_left(seg[: m.start()]):
+            wishes.append(seg[: m.start()].strip())  # "deliver tomorrow to Flat 12"
+            seg = seg[m.start():]
+        end = re.search(r"\s+(?:and|aur|और|மற்றும்)\s+(.+)$", seg)
+        if end and _is_visit_wish(end[1]) and (parse_slot(end[1].lower())[0] or _without(end[1].lower(), _DAY_WORDS) != end[1].lower()):
+            wishes.append(end[1])
+            seg = seg[: end.start()]
+        if seg.strip(" .।") and _is_visit_wish(seg) and not re.search(r"\d{5,}", seg):
+            wishes.append(seg.strip())
+            continue
+        kept.append(seg)
+    if not wishes and body == text:
+        return text, ""
+    return ",".join(kept).strip(), " ".join(wishes)
+
+
 def _address_evidence(t: str, digit_runs: list[str]) -> int:
     """One address word can be part of a story ("the rider did not climb to the 9th floor"). Details make it an address."""
     strong = sum(_has(t, [w]) for w in ADDRESS_WORDS if w not in _WEAK_WORDS)
@@ -328,16 +446,16 @@ def _address_evidence(t: str, digit_runs: list[str]) -> int:
 
 
 def parse_address(text: str, known_city: str | None = None) -> AddressParse:
-    t = _norm(text)
+    t = split_wish(_whole_pincode(_norm(text)))[0]
     out = AddressParse()
     m = PIN_CUE.search(t)
     pin_span = None
     if m:
-        out.pincode, pin_span = m.group(1), m.span()
+        out.pincode, pin_span = _digits(m.group(1)), m.span()
     else:
         runs = [r for r in re.finditer(r"(?<![\d-])\d{5,7}(?!\d)", t)]
         if runs:
-            out.pincode, pin_span = runs[-1].group(0), runs[-1].span()
+            out.pincode, pin_span = _digits(runs[-1].group(0)), runs[-1].span()
     body = t if not pin_span else (t[: pin_span[0]] + t[pin_span[1]:])
     segments = [s.strip() for s in body.split(",")]
     segments = [s for s in segments if s and not re.fullmatch(r"[\s.।]*", s)]
@@ -370,7 +488,7 @@ def parse_address(text: str, known_city: str | None = None) -> AddressParse:
 
 def classify(text: str, *, today: date | None = None, conversation_language: str = "en",
              known_city: str | None = None) -> Understanding:
-    raw = _norm(text)
+    raw = _whole_pincode(_norm(text))
     t = standardise(raw.lower())
     today = today or today_ist()
     lang = detect_language(raw, conversation_language)
@@ -440,13 +558,19 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
         flags.append("other_day")
     u.slot, u.night_requested = slot, night
 
-    digit_runs = re.findall(r"(?<![\d-])\d{4,7}(?!\d)", raw)
+    digit_runs = [_digits(r) for r in re.findall(r"(?<![\d-])\d{4,7}(?!\d)", raw)]
     where = ideas.HOUSE_SHUT.sub(" ", ip.DONT_KNOW.sub(" ", t))
     story = bool(d or slot or ideas.SHORT_OF_MONEY.search(t) or ideas.PAYS_BY_PHONE.search(t) or ideas.off_topic(t))
     looks_address = _has(where, ADDRESS_WORDS) and ("," in raw or bool(digit_runs)) and _address_evidence(where, digit_runs) >= (2 if story else 0)
     if looks_address:
         u.address = parse_address(raw, known_city)
         flags.append("address")
+        wish = split_wish(raw)[1].lower()
+        wished_day, wished_slot = parse_day(wish, today)[0], parse_slot(wish)[0]
+        if wished_day or wished_slot:  # both in one message: the address first, then the visit
+            flags.append("visit_too")
+            u.date, u.day_offset = (wished_day.isoformat(), (wished_day - today).days) if wished_day else (None, None)
+            u.slot = wished_slot
     elif _has(where, ["address", "pata", "पता", "முகவரி", "house no", "house number", "ghar ka number", "landmark"]) or ideas.HOUSE_NUMBER.search(where) or ideas.DIRECTIONS.search(where) or ideas.NEW_HOME.search(where) or everyday.OTHER_ADDRESS.search(where):
         flags.append("address")  # "The address is wrong": an address intent with no details yet
         if len(digit_runs) == 1:
@@ -466,6 +590,8 @@ def classify(text: str, *, today: date | None = None, conversation_language: str
     has_date_or_slot = bool(d or slot or night)
     if has_date_or_slot and (slot or night or _has(t, DELIVERY_CUES) or ip.AT_HOME.search(t) or ideas.COME_AGAIN.search(t) or ideas.TRY.search(t) or everyday.IN_THAT_DAY.search(t)):
         flags.append("schedule")
+    elif d and not flags and only_a_day(t):
+        flags += ["schedule", "day_only"]
     if "other_day" not in flags and (not_today or ip.other_day(t) or ideas.NEXT_DAY.search(t)):
         flags.append("other_day")
     if ideas.COME_AGAIN.search(t):

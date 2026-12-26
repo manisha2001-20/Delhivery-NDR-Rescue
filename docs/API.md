@@ -81,7 +81,7 @@ All take the same optional filters: `days` (look-back window), `brand`, `languag
 | `GET /api/conversations` | Filters `scope` (`operational`, `simulation`, `evaluation`, `demo`; without it everything but demo records), `group` (`pending`, `escalated`, `resolved`), `state`, `mode`, `language`, `source`, `brand`, `reason`, `channel`, `days`, `search`; paging. Records with source `demo` are read-only: every write answers 409 |
 | `GET /api/conversations/{id}` | Messages with decisions and delivery status, timeline, pending action, voice calls; masked unless 🔒 |
 | `POST /api/conversations/{id}/takeover` 🔒 | Pause the AI; the desk replies. This, resume, operator-message, actions and voice-call answer 409 while a colleague owns the conversation, unless you are a supervisor. `GET` shows the desk `owner` and `owner_is_you` |
-| `POST /api/conversations/{id}/resume` 🔒 | Hand back to the AI |
+| `POST /api/conversations/{id}/resume` 🔒 | Hand back to the AI. If the customer wrote during the takeover and nobody answered, the AI answers one waiting message (`replies`). A "yes" from that time confirms nothing |
 | `POST /api/conversations/{id}/operator-message` 🔒 | `{"text": "..."}`; 422 if it promises a refund, discount or free delivery; sent over WhatsApp when that is the channel |
 | `POST /api/conversations/{id}/actions` 🔒 | `{"action": "reattempt"\|"address_update"\|"prepaid"\|"rto", "payload": {...}}`; validated and idempotent like the agent's own writes |
 | `POST /api/conversations/{id}/simulate/customer` 🔒 | `{"text": "..."}`: reply as the customer (demo) |
@@ -98,7 +98,7 @@ All take the same optional filters: `days` (look-back window), `brand`, `languag
 | `GET /api/brands`, `PUT /api/brands/{id}` 🔒 | Tone, languages, allowed actions, greeting, sign-off, voice-call toggle (greeting/sign-off are checked for promises). They apply from the next message. An action that is off is refused for the desk too (422). A customer writing in a language the brand does not support is understood and answered in English, or in the brand's first language if English is off |
 | `GET /api/logs` | TMS call log (`limit`, `errors_only`), keys removed. Needs a supervisor |
 | `POST /api/agent/understand` | `{"text": "..."}`: what the parser understands, without side effects |
-| `GET /api/eval/runs`, `POST /api/eval/runs` 🔒, `GET /api/eval/runs/{id}` | Offline evaluation against the 300 labelled conversations (`use_llm=true` to include Claude) |
+| `GET /api/eval/runs`, `POST /api/eval/runs` 🔒, `GET /api/eval/runs/{id}` | Offline evaluation against the 300 labelled conversations (`use_llm=true` to include Claude). One run at a time: a second `POST` returns the run under way. `interrupted`: the server restarted before the run ended, and there are no results. On a Friday or Saturday about 84% is expected: some samples mean a Sunday, when nothing is delivered |
 
 ## Provider webhooks
 | Endpoint | Security |

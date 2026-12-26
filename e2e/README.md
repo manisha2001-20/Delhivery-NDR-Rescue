@@ -23,4 +23,6 @@ Writes: with `OPS_TOKEN` set, 6 customer-chat steps each simulate one eligible N
 - two simulated calls;
 - a final takeover.
 
+On a sandbox account that was used before, the chat steps meet parcels whose customer said STOP, or that were switched to online payment. The script checks that nothing is sent or written there, then takes the next parcel. On a Saturday it checks that a Sunday is refused and books Monday.
+
 `READ_ONLY=1` skips all of them and sends no token; use it on production unless a write run has been approved.

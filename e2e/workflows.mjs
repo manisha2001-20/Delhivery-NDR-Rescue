@@ -175,25 +175,63 @@ const chats = [
   ['Tamil', 'வேறு முகவரிக்கு டெலிவரி செய்யுங்கள்', ['Flat 12, Lake View Road, near City Park, 560038', 'ஆமாம்'], 'Address fixed: confirmed'],
   ['English', 'STOP', [], 'Opted out: confirmed'],
 ]
-const openChat = async () => {
+const nextDay = new Date(Date.now() + 864e5 + 5.5 * 3600e3).toISOString().slice(0, 10), sundayNext = new Date(nextDay + 'T00:00:00Z').getUTCDay() === 0
+const noSunday = (text) => {  // run on a Saturday, "tomorrow" is a Sunday: no delivery, and the agent has to offer other days
+  if (!sundayNext) throw new Error('Sunday refused, but tomorrow is ' + nextDay)
+  if (!/We can come Mon \d+ \w+ or Tue \d+ \w+/.test(text)) throw new Error('no other day offered: ' + text)
+}
+const stopped = []  // parcels whose customer said STOP in an earlier run on this sandbox account
+const openChat = async (tries = 25) => {
   await p.goto(BASE + '/chat', { waitUntil: 'networkidle' })
   await p.getByRole('main').getByRole('combobox', { name: 'NDR reason' }).selectOption('COD_NOT_READY'); await p.waitForLoadState('networkidle'); await p.waitForTimeout(500)
   await p.getByRole('button', { name: /^DLV/ }).first().click()
+  const awb = new URL(p.url()).searchParams.get('awb')
   await p.getByRole('button', { name: 'Open the chat' }).click()
-  await p.getByRole('group', { name: 'Example answers' }).waitFor({ timeout: 60000 })
+  const silent = p.getByText('The customer opted out. Nothing more is sent.')
+  await p.getByRole('group', { name: 'Example answers' }).or(silent).waitFor({ timeout: 60000 })
+  if (!(await silent.count())) return awb
+  // STOP is final, in the TMS too: nothing may be sent or written, and this parcel is no longer offered. Then the next one
+  const s = await (await fetch(API + '/api/shipments/' + awb)).json()
+  if (!s.opted_out || !s.tms_timeline.some((e) => e.event === 'CUSTOMER_OPTED_OUT')) throw new Error(awb + ' is silent without a STOP in the TMS')
+  if (s.actions.length || s.workflow.agent_message || await p.getByRole('log').locator('p.break-words').count()) throw new Error(awb + ' was contacted after a STOP')
+  if (stopped.includes(awb)) throw new Error(awb + ' is offered again after a STOP')
+  stopped.push(awb)
+  if (tries <= 1) throw new Error('every parcel tried has a STOP')
+  return openChat(tries - 1)
 }
 const answer = async (t) => {
   const log = p.getByRole('log').locator('p.break-words'), before = await log.count()
   await p.getByRole('button', { name: t, exact: true }).click()
   await p.waitForFunction((n) => document.querySelectorAll('[role=log] p.break-words').length > n && !document.querySelector('[role=log] [role=status]'), before + 1, { timeout: 90000 })
 }
+const type = async (t) => {
+  const log = p.getByRole('log').locator('p.break-words'), before = await log.count()
+  await p.getByLabel('Message as the customer').fill(t); await p.getByRole('button', { name: 'Send', exact: true }).click()
+  await p.waitForFunction((n) => document.querySelectorAll('[role=log] p.break-words').length > n && !document.querySelector('[role=log] [role=status]'), before + 1, { timeout: 90000 })
+}
 if (!READ_ONLY && ![404, 405].includes((await fetch(API + '/api/shipments/x/simulation', { method: 'POST' })).status)) {
   for (const [lang, first, rest, result] of chats) await step(`customer chat, ${lang}: "${first}" -> ${result}`, async () => {
-    await openChat()
-    await p.getByRole('group', { name: 'Language of the examples' }).getByRole('button', { name: lang, exact: true }).click()
-    await answer(first)
+    for (let i = 0; ; i++) {
+      const awb = await openChat()
+      await p.getByRole('group', { name: 'Language of the examples' }).getByRole('button', { name: lang, exact: true }).click()
+      await answer(first)
+      const s = await (await fetch(API + '/api/shipments/' + awb)).json()
+      if (!result.startsWith('Switched to prepaid') || s.payment_mode !== 'PREPAID_PENDING') break
+      // an earlier run on this sandbox account switched it: the agent says so and sends no second link. Then the next parcel
+      if (s.actions.length || s.tms_timeline.filter((e) => e.event === 'PAYMENT_LINK_SENT').length !== 1) throw new Error(awb + ': a second payment link')
+      await p.getByRole('log').getByText('Aapka request ho chuka hai').waitFor()
+      if (i > 25) throw new Error('every parcel tried is prepaid already')
+    }
     if (rest.length && await p.getByText(/: confirmed$/).count()) throw new Error('written before the customer agreed')
-    for (const t of rest) await answer(t)
+    for (const t of rest) {
+      const refused = p.getByRole('log').getByText("we don't deliver on Sundays")
+      if (t === 'Yes, correct' && await refused.count()) {
+        noSunday(await refused.first().innerText())
+        if (await p.getByText(/: confirmed$/).count()) throw new Error('written for a Sunday')
+        await type('Monday')
+      }
+      await answer(t)
+    }
     await p.getByText(result, { exact: true }).waitFor({ timeout: 20000 })
     await p.screenshot({ path: `${OUT}/chat_${lang}_${chats.findIndex((c) => c[1] === first)}.png` })
   })
@@ -253,7 +291,11 @@ await wstep('conversation: simulator customer reply', async () => {
   if (!planCid) throw new Error('no plan conversation (step 0 failed)')
   await p.goto(convUrl, { waitUntil: 'networkidle' })
   await p.locator('summary', { hasText: 'Simulator' }).click()
-  await p.getByLabel('Customer message').fill('tomorrow evening'); await p.getByRole('button', { name: 'Send', exact: true }).last().click()
+  const say = async (t) => { await p.getByLabel('Customer message').fill(t); await p.getByRole('button', { name: 'Send', exact: true }).last().click() }
+  await say('tomorrow evening')
+  const refused = p.getByText("we don't deliver on Sundays").first()
+  await refused.or(p.getByText('Just to confirm').first()).first().waitFor({ timeout: 15000 })
+  if (await refused.count()) { noSunday(await refused.innerText()); await say('Monday evening') }
   await p.getByText('Just to confirm').first().waitFor({ timeout: 15000 })
 })
 await step('conversation: timeline tab', async () => {

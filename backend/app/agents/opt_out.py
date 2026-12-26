@@ -26,6 +26,50 @@ _ALONE = re.compile(
     r"^\W*(?:(?:please|pls|plz|प्लीज़?|ப்ளீஸ்)\W+)?(?:stop|unsubscribe|opt[\s-]?out|स्टॉप|स्टाप|अनसब्सक्राइब|ஸ்டாப்|அன்சப்ஸ்கிரைப்)"
     r"(?:\W+(?:stop|स्टॉप|ஸ்டாப்|all|now|please|pls|plz|kar\s*(?:o|do|dijiye)|करो|कर\s+दो|कीजिए|प्लीज़?|பண்ணுங்க|ப்ளீஸ்|thanks|thank\s+you))*\W*$", re.I)
 
+# The same with small words around it: "Hi, STOP", "ok stop", "thanks, stop", "bhai stop karo". Every word of the message has to be
+# one of these, so "stop, I will keep the parcel" and "stop at the gate" are not meant. "रुको" and "ruko" (wait) are not STOP; "रुको, STOP" is.
+_HELLO = (r"(?:hi+|hello|helo|hey|hlo|dear|sir|madam|ma'am|bro|brother|bhai|bhaiya|yaar|ji|team|namaste|vanakkam|anna|thanks|thank\s+you|thanx|thx|sorry|please|pls|plz|kindly|just|now|"
+          r"नमस्ते|हेलो|हैलो|भाई|भैया|सर|मैडम|जी|यार|धन्यवाद|शुक्रिया|कृपया|प्लीज़?|बस|अब|வணக்கம்|ஹலோ|சார்|மேடம்|அண்ணா|நன்றி|தயவுசெய்து|ப்ளீஸ்)")
+_YES_NO = r"(?:ok+|okay|okey|k|yes|yeah|ya|no+|nope|nah|haan?|nahi|nahin|theek\s+hai|thik\s+hai|enough|हाँ|हां|नहीं|ठीक\s+है|ओके|சரி|ஓகே|ஆமா|ஆமாம்|இல்ல|இல்லை|வேண்டாம்|போதும்)"
+_WAIT = r"(?:wait|ruko|rukiye|रुको|रुकिए|रुकिये)"
+_STOP_WORD = r"(?:stopp*|unsubscribe|opt[\s-]?out|स्टॉप|स्टाप|ஸ்டாப்)"
+_STOP_TAIL = (r"(?:it|this|that|all|everything|now|already|immediately|kar\s*(?:o|do|dijiye|dena)|kijiye|karna|pannunga|pannu|i\s+said|करो|कर\s+दो|कीजिए|करें|பண்ணுங்க|பண்ணு|பண்ணுங்கள்)")
+# "haan band karo" may answer "shall we cancel?", so a yes or no in front counts only with the word STOP itself
+_ENOUGH = r"(?:(?:bas|band|bandh)\s+kar(?:o|\s*do|iye|\s+dijiye)|(?:बस|बंद)\s+(?:करो|करें|कीजिए|कर\s+दो|कर\s+दीजिए)|niru(?:th|tt|tth|thth)u(?:nga|ngal)?|நிறுத்து(?:ங்கள்|ங்க)?)"
+# No calls and nothing else said, no time and no wish for messages instead: the customer wants no contact
+_NO_CALLS = (r"(?:(?:stop|quit)\s+(?:calling|phoning|ringing)(?:\s+(?:me|us|here|this\s+number))?|(?:don't|dont|do\s+not|never)\s+(?:ever\s+)?(?:call|phone|ring)(?:\s+(?:me|us|here|this\s+number))?"
+             r"|(?:mujhe\s+|mujhko\s+)?(?:call|phone|fone)\s+(?:mat|na)\s+kar(?:o|na|iye|iyega|ein)|(?:call|phone|fone)\s+kar(?:na|ne)\s+(?:band|bandh)\s+kar(?:o|\s*do|iye|\s+dijiye)"
+             r"|(?:मुझे\s+)?(?:कॉल|काल|फ़ोन|फोन)\s+(?:मत|न|ना)\s+(?:करो|करना|कीजिए|कीजिएगा|करिए|करें)|(?:कॉल|काल|फ़ोन|फोन)\s+करना\s+बंद\s+(?:करो|करें|कीजिए|कर\s+दो|कर\s+दीजिए)"
+             r"|(?:enakku\s+|enna\s+)?(?:call|phone)\s+pann\w*(?:theenga|dheenga|thinga|dhinga|tinga|dinga|theenge|atha|adha|adhe|athe)"
+             r"|(?:எனக்கு\s+|என்னை\s+)?(?:கால்|ஃபோன்|போன்)\s+(?:பண்ணாதீங்க|பண்ணாதீர்கள்|பண்ணாதே|பண்ணாத|செய்யாதீங்க|செய்யாதீர்கள்|பண்ண\s+வேண்டாம்|செய்ய\s+வேண்டாம்))")
+_AGAIN = r"(?:again|any\s*more|ever|at\s+all|dobara|phir\s+se|ab|aage\s+se|दोबारा|फिर\s+से|अब|आगे\s+से|இனி|இனிமே|இனிமேல்|திரும்ப|மறுபடி|மறுபடியும்)"
+_LETTER = r"[\w\u0900-\u097F\u0B80-\u0BFF]"  # a vowel sign is no \w, but it is part of its word
+
+
+def _words(meant: str, around: str) -> re.Pattern:
+    return re.compile(rf"(?<!{_LETTER})(?:(?P<meant>{meant})|{around})(?!{_LETTER})", re.I)
+
+
+_WITH_SMALL_WORDS = (_words(_STOP_WORD, f"{_HELLO}|{_YES_NO}|{_WAIT}|{_STOP_TAIL}"), _words(_ENOUGH, _HELLO),
+                     _words(_NO_CALLS, f"(?!now(?!{_LETTER}))(?:{_HELLO}|{_YES_NO}|{_AGAIN})"))
+
+
+def _only_says_stop(raw: str) -> bool:
+    """Take the known words out in one pass (no nested repeats: a long message must not cost more than its length).
+    Nothing may be left, and one of the words has to be the stop itself."""
+    text = raw.replace("\u2019", "'")
+    for words in _WITH_SMALL_WORDS:
+        found = False
+
+        def drop(m: re.Match) -> str:
+            nonlocal found
+            found = found or m["meant"] is not None
+            return " "
+        if not re.search(_LETTER, words.sub(drop, text)) and found:
+            return True
+    return False
+
+
 _LEAVES = _any(
     # ---- English
     r"\bopt(?:ing)?\s+(?:me|us|this\s+number)\s+out\b|\b(?:i\s+(?:am|want\s+to|wish\s+to|would\s+like\s+to)|i'm|i'd\s+like\s+to)\s+(?:be\s+)?opt(?:ing|ed)?[\s-]*out\b",
@@ -78,7 +122,7 @@ _MESSAGES_WELCOME = _any(  # "don't call, message me": messages are what they wa
 
 def leaves(raw: str, t: str) -> bool:
     """Does the customer end the messages for good? `raw` is the text as sent, `t` the standardised one."""
-    if _ALONE.match(raw):
+    if _ALONE.match(raw) or _only_says_stop(raw):
         return True
     if not (_LEAVES.search(t) or _LEAVES.search(raw.lower())):
         m = _BOTHERED.search(t)
